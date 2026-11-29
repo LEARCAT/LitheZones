@@ -28,9 +28,7 @@ pub struct Release {
     pub version: String,
     /// deb 的匿名下载地址（优先来自 Gitee assets，缺失时回退 GitHub）。
     pub deb_url: Option<String>,
-    /// 更新说明（Release body）。当前启动提示只报版本号不展示它，
-    /// 保留字段供将来「更新详情」复用。
-    #[allow(dead_code)]
+    /// 更新说明（Release body）。启动提示会从中摘一条简短摘要。
     pub notes: String,
 }
 
@@ -142,7 +140,14 @@ fn http_get(url: &str, timeout_secs: u64) -> Option<String> {
 }
 
 /// 探测最新 Release：Gitee 为主（版本 + deb 地址），GitHub 双保险回退。
-pub fn check(current: &str) -> Option<Release> {
+/// 检查结果：release 为 Some 表示有新版；remote_version 是远端 tag 版本（拿不到为 None）。
+/// 用于区分「已是最新」与「网络不可达」，两者在 prepare_update 里提示不同（对齐 LitheScape）。
+struct CheckOutcome {
+    release: Option<Release>,
+    remote_version: Option<String>,
+}
+
+fn check_with_status(current: &str) -> CheckOutcome {
     // Gitee /releases/latest 的 assets 里带 deb 的 browser_download_url
     // （发布时用 /releases/{id}/attach_files 上传，匿名可读）。
     let gitee = http_get(GITEE_LATEST, 20).and_then(|t| {
@@ -160,6 +165,12 @@ pub fn check(current: &str) -> Option<Release> {
             notes: json_string(&t, "body").unwrap_or_default(),
         })
     });
+
+    // 远端版本号：优先 Gitee（国内可达性好），其次 GitHub。
+    let remote_version = gitee
+        .as_ref()
+        .or(github.as_ref())
+        .map(|r| r.version.clone());
 
     // 两端都查、版本取较高者，避免某一端 Release 落后导致漏报新版。
     // 版本相同时优先 Gitee 附件（国内下载稳）；缺 deb 地址时用另一侧补齐。
@@ -179,7 +190,12 @@ pub fn check(current: &str) -> Option<Release> {
         }
         (Some(gt), None) => gt,
         (None, Some(gh)) => gh,
-        (None, None) => return None,
+        (None, None) => {
+            return CheckOutcome {
+                release: None,
+                remote_version: None,
+            }
+        }
     };
     if release.deb_url.is_none() {
         let v = &release.version;
@@ -188,19 +204,56 @@ pub fn check(current: &str) -> Option<Release> {
             v
         ));
     }
-    if is_newer(&release.version, current) {
-        Some(release)
-    } else {
-        None
+    let has_new = is_newer(&release.version, current);
+    CheckOutcome {
+        release: if has_new { Some(release) } else { None },
+        remote_version,
     }
 }
 
-/// 根据发布信息生成启动提示文案：只报版本号 + 引导到托盘菜单，不夹带更新说明。
+pub fn check(current: &str) -> Option<Release> {
+    check_with_status(current).release
+}
+
+/// 从 Release 说明里摘一条简短变更摘要，供通知复用（对齐 LitheScape）。
+fn release_brief(release: &Release) -> String {
+    // 优先取更新说明里的第一条变更项，避免把标题行重复念一遍。
+    let lines: Vec<&str> = release
+        .notes
+        .lines()
+        .map(str::trim)
+        .filter(|l| !l.is_empty())
+        .collect();
+    lines
+        .iter()
+        .copied()
+        .find(|l| l.starts_with('-') || l.starts_with('*'))
+        .or_else(|| lines.iter().copied().find(|l| !l.contains("LitheZones")))
+        .map(|l| {
+            l.trim_start_matches(|c| c == '-' || c == '*')
+                .trim()
+                .trim_end_matches(|c: char| matches!(c, '。' | '；' | '！' | '.' | ';' | '!'))
+        })
+        .unwrap_or("")
+        .chars()
+        .take(60)
+        .collect()
+}
+
+/// 把 Release 信息拼成一条系统通知文案（供启动检查与菜单更新共用风格）。
 fn notice_text(release: &Release) -> String {
-    format!(
-        "发现新版本 {}。点击托盘菜单「软件更新」下载安装。",
-        release.version
-    )
+    let brief = release_brief(release);
+    if brief.is_empty() {
+        format!(
+            "发现新版本 {}。点击托盘菜单「软件更新」下载安装。",
+            release.version
+        )
+    } else {
+        format!(
+            "发现新版本 {}：{}。点击托盘菜单「软件更新」下载安装。",
+            release.version, brief
+        )
+    }
 }
 
 /// 只检查、不下载不安装的启动提示。有新版本返回给用户看的文案，没有则 None。
@@ -359,7 +412,7 @@ pub fn install(path: &PathBuf) -> (InstallOutcome, String) {
         .map(|s| s.success())
         .unwrap_or(false)
     {
-        return (InstallOutcome::Installed, "已更新到新版本，即将自动重启".to_string());
+        return (InstallOutcome::Installed, "已更新到新版本，即将自动启动".to_string());
     }
 
     // 2) pkexec：弹一次系统密码框，密码不经过本程序。
@@ -369,7 +422,7 @@ pub fn install(path: &PathBuf) -> (InstallOutcome, String) {
         .map(|s| s.success())
         .unwrap_or(false)
     {
-        return (InstallOutcome::Installed, "已更新到新版本，即将自动重启".to_string());
+        return (InstallOutcome::Installed, "已更新到新版本，即将自动启动".to_string());
     }
 
     // 3) 交给系统安装器（deepin 上通常是 deepin-deb-installer）。
@@ -398,9 +451,19 @@ pub fn prepare_update(
     current: &str,
     progress: Option<&mut dyn FnMut(u32)>,
 ) -> (String, Option<PathBuf>) {
-    let release = match check(current) {
+    let outcome = check_with_status(current);
+    let release = match outcome.release {
         Some(r) => r,
-        None => return ("当前已是最新版本，或暂时无法连接更新服务器".to_string(), None),
+        None => {
+            // 参考短剧猫提示模板：确认已是最新时带出当前版本号；
+            // 仅在连远端版本都拿不到时，才提示网络不可达。
+            let msg = if outcome.remote_version.is_some() {
+                format!("已是最新版本 v{current}")
+            } else {
+                "暂时无法连接更新服务器".to_string()
+            };
+            return (msg, None);
+        }
     };
     match download(&release, progress) {
         Ok(p) => (
@@ -490,15 +553,15 @@ mod tests {
 
     #[test]
     fn startup_notice_exact_wording() {
-        // 启动提示必须是规定的一句话，且绝不夹带更新说明正文。
+        // 启动提示：对齐 LitheScape，带一条简短变更摘要，不夹带整段说明。
         let release = Release {
             version: "0.5.99".into(),
             deb_url: None,
-            notes: "修复若干问题\n第二行不应出现在通知里".into(),
+            notes: "轻格分窗 LitheZones 0.5.99\n- 修复若干问题".into(),
         };
         assert_eq!(
             notice_text(&release),
-            "发现新版本 0.5.99。点击托盘菜单「软件更新」下载安装。"
+            "发现新版本 0.5.99：修复若干问题。点击托盘菜单「软件更新」下载安装。"
         );
     }
 
@@ -539,16 +602,29 @@ mod tests {
     }
 
     #[test]
-    fn startup_notice_ignores_notes() {
+    fn startup_notice_mentions_brief_and_menu() {
         let release = Release {
             version: "0.6.0".into(),
             deb_url: None,
-            notes: "任意说明文字".into(),
+            notes: "轻格分窗 LitheZones 0.6.0\n- 启动时检查更新。".into(),
         };
         let msg = notice_text(&release);
         assert!(msg.contains("0.6.0"));
-        assert!(msg.contains("软件更新"));
-        assert!(!msg.contains("任意说明文字"));
+        assert!(msg.contains("「软件更新」"));
+        assert!(msg.contains("启动时检查更新"));
+        assert!(!msg.contains("。。"));
+    }
+
+    #[test]
+    fn up_to_date_hint_follows_shortdramacat_template() {
+        // 参考短剧猫「已是最新版本 v%s」：确认已是最新时提示带当前版本号，
+        // 网络不可达才用另一句文案，二者不可混淆。
+        let src = include_str!("updater.rs");
+        let start = src.find("pub fn prepare_update").unwrap();
+        let end = src.find("pub fn installed_version").unwrap();
+        let body = &src[start..end];
+        assert!(body.contains("已是最新版本 v{current}"));
+        assert!(body.contains("outcome.remote_version.is_some()"));
     }
 
     #[test]
