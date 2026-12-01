@@ -395,7 +395,7 @@ theme_name = "light"
 accent_name = _prefs.get("accent", "blue")
 if accent_name not in ACCENTS:
     accent_name = "blue"
-version = "0.5.62"
+version = "0.5.64"
 grid_rows = _pref_grid("grid_rows", 4)
 grid_cols = _pref_grid("grid_cols", 5)
 sort_mode = "default"
@@ -1851,6 +1851,7 @@ tk.Label(hk_left,
 HK_LABELS = [
     ("panel_window", "打开窗口排列"),
     ("panel_layout", "打开布局管理"),
+    ("center_active", "当前窗口居中"),
 ]
 hk_bindings = {name: "" for name, _ in HK_LABELS}
 hk_btns = {}
@@ -1933,7 +1934,7 @@ for _name, _label in HK_LABELS:
     _card = tk.Frame(_row, bg=T["soft"],
                      highlightthickness=1, highlightbackground=T["border"])
     _card.pack(fill="x")
-    # 标题独占上行；「修改」放到下一行，与左侧 Alt+1/Alt+2 同一水平对齐。
+    # 标题独占上行；「修改」放到下一行，与左侧 Alt+1/Alt+2/Alt+3 同一水平对齐。
     _hdr = tk.Frame(_card, bg=T["soft"])
     _hdr.pack(fill="x", padx=(12, 10), pady=(6, 0))
     tk.Label(_hdr, text=_label, bg=T["soft"], fg=T["sub"],
@@ -1956,7 +1957,8 @@ hk_notes = tk.Label(hk_right,
               "· 配置保存在 ~/.config/lithezones/config.json。\n"
               "· 系统占用了 Super+1~9（切换工作区）和 Super+Shift+1~9（移动到工作区），请避开。\n"
               "· 若组合键已被别的程序抢先占用，本程序无法抢到，按键将不生效，请换一个组合。\n"
-              "· 恢复默认会把两个入口键重置为 Alt+1 / Alt+2。",
+              "· Alt+3 只把当前焦点窗口居中浮动，其它窗口保持原位。\n"
+              "· 恢复默认会把三个快捷键重置为 Alt+1 / Alt+2 / Alt+3。",
          bg=T["panel"], fg=T["sub"], font=tf(9), justify="left",
          wraplength=660, anchor="w")
 hk_notes.pack(anchor="w", padx=16, pady=(0, 12))
@@ -1990,14 +1992,15 @@ def refresh_hotkeys():
 
 
 def restore_hotkeys():
-    for name, default in (("panel_window", "Alt+1"), ("panel_layout", "Alt+2")):
+    for name, default in (("panel_window", "Alt+1"), ("panel_layout", "Alt+2"),
+                          ("center_active", "Alt+3")):
         if hk_bindings.get(name) == default:
             continue
         ok, msg = send("set_hotkey", name, default)
         if not ok:
             hk_status(msg or "恢复默认失败", True)
             return
-    hk_status("已恢复默认快捷键：Alt+1 打开窗口排列、Alt+2 打开布局管理")
+    hk_status("已恢复默认快捷键：Alt+1 窗口排列、Alt+2 布局管理、Alt+3 当前窗口居中")
     refresh_hotkeys()
 
 
@@ -2181,7 +2184,7 @@ def switch_tab(key):
     else:
         body_hk.pack(fill="both", expand=True, padx=16, pady=(12, 8))
         footer_hk.place(x=0, y=WIN_H - FOOTER_H, width=WIN_W, height=FOOTER_H)
-        subtitle.config(text="修改打开面板的快捷键 · 改完立即生效，无需重启")
+        subtitle.config(text="修改面板与居中快捷键 · 改完立即生效，无需重启")
         refresh_hotkeys()
     active_footer = {"window": footer_win, "layout": footer_layout,
                      "theme": footer_theme}.get(key, footer_hk)

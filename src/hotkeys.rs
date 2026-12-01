@@ -1,4 +1,4 @@
-//! 全局快捷键：用 XGrabKey 绑定 Super+1~9 等组合，事件在独立线程轮询。
+//! 全局快捷键：用 XGrabKey 绑定 Alt+1~3 等组合，事件在独立线程轮询。
 
 use crate::config::Settings;
 use crate::model::LayoutKind;
@@ -90,6 +90,7 @@ pub enum HotkeyAction {
     Snapshot(usize), // 1-based
     OpenWindowManager,  // 打开面板「窗口排列」页
     OpenLayoutManager,  // 打开面板「布局管理」页
+    CenterActive,       // 把当前焦点窗口居中浮动，其它窗口不动
 }
 
 /// 动作名 → 动作。抽出来供启动和运行时重载共用。
@@ -97,6 +98,7 @@ fn action_for(name: &str) -> Option<HotkeyAction> {
     match name {
         "panel_window" => Some(HotkeyAction::OpenWindowManager),
         "panel_layout" => Some(HotkeyAction::OpenLayoutManager),
+        "center_active" => Some(HotkeyAction::CenterActive),
         _ => {
             if let Some(idx) = name.strip_prefix("snapshot_") {
                 let n: usize = idx.parse().ok()?;
@@ -126,6 +128,14 @@ fn action_for(name: &str) -> Option<HotkeyAction> {
 /// 虽然 grab 成功、事件却永远匹配不上。
 fn effective_mods(state: u16) -> u16 {
     state & 0xff & !(0x02 | 0x10)
+}
+
+/// XGrabKey 按「精确修饰键」匹配：CapsLock(0x02)/NumLock(0x10) 亮着时，
+/// 按键 state 会多出这两位，只 grab 原 mods 就收不到事件（0.5.63 实测：
+/// NumLock 一开，Alt+1/2/3 全部失效）。标准做法是每个组合额外 grab
+/// 三个带 Lock/NumLock 的变体，事件到达后 effective_mods 抹掉噪声位再匹配。
+fn grab_mod_variants(mods: u16) -> [u16; 4] {
+    [mods, mods | 0x02, mods | 0x10, mods | 0x02 | 0x10]
 }
 
 /// 面板改键时用：校验组合键串是否可解析、是否带修饰键、键名是否受支持。
@@ -197,7 +207,9 @@ pub fn start(settings: &Settings) -> Result<HotkeyHandle> {
                        bindings: &mut Vec<(u16, u8, HotkeyAction)>,
                        hotkeys: &std::collections::HashMap<String, String>| {
             for (mods, keycode) in grabbed.drain(..) {
-                let _ = conn.ungrab_key(keycode, root, ModMask::from(mods as u8));
+                for m in grab_mod_variants(mods) {
+                    let _ = conn.ungrab_key(keycode, root, ModMask::from(m as u8));
+                }
             }
             bindings.clear();
             for (name, binding) in hotkeys {
@@ -216,10 +228,14 @@ pub fn start(settings: &Settings) -> Result<HotkeyHandle> {
                     Some(c) => c,
                     None => continue,
                 };
-                let _ = conn.grab_key(
-                    false, root, ModMask::from(mods as u8), keycode,
-                    GrabMode::ASYNC, GrabMode::ASYNC,
-                );
+                // 每种修饰键组合都 grab 四个 Lock/NumLock 变体，
+                // 保证 CapsLock / NumLock 亮灭四种状态下都能收到 KeyPress。
+                for m in grab_mod_variants(mods) {
+                    let _ = conn.grab_key(
+                        false, root, ModMask::from(m as u8), keycode,
+                        GrabMode::ASYNC, GrabMode::ASYNC,
+                    );
+                }
                 grabbed.push((mods, keycode));
                 bindings.push((mods, keycode, action));
             }
@@ -257,4 +273,37 @@ pub fn start(settings: &Settings) -> Result<HotkeyHandle> {
     });
 
     Ok(HotkeyHandle { actions: rx, reload: reload_tx })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn action_for_recognizes_center_active() {
+        // Alt+3 走专用动作，不能误落到「布局类」的 center_float：
+        // 后者会参与整组窗口布局，前者只动当前焦点窗口。
+        assert!(matches!(action_for("center_active"), Some(HotkeyAction::CenterActive)));
+        assert!(matches!(action_for("layout_center_float"), Some(HotkeyAction::Layout(LayoutKind::CenterFloat))));
+        assert!(action_for("center_active_alt").is_none());
+    }
+
+    #[test]
+    fn alt3_binding_is_valid_and_distinct() {
+        assert!(validate_binding("Alt+3"));
+        assert!(parse_binding("Alt+3").is_some());
+        assert_ne!(parse_binding("Alt+3").unwrap().1, parse_binding("Alt+1").unwrap().1);
+    }
+
+    #[test]
+    fn grab_variants_cover_numlock_and_capslock() {
+        // Alt=0x08，NumLock=0x10，CapsLock=0x02：四种亮灭组合都要 grab，
+        // 否则 NumLock 开着时 Alt+3 的 KeyPress 根本到不了程序。
+        let variants = grab_mod_variants(0x08);
+        assert_eq!(variants, [0x08, 0x0a, 0x18, 0x1a]);
+        // 事件到达后 effective_mods 必须把噪声位抹回纯 Alt。
+        for m in variants {
+            assert_eq!(effective_mods(m), 0x08);
+        }
+    }
 }

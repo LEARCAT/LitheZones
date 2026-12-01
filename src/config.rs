@@ -26,6 +26,8 @@ impl Default for Settings {
         // 布局类键默认留空，代码仍支持手动配置恢复旧行为。
         hotkeys.insert("panel_window".into(), "Alt+1".into());
         hotkeys.insert("panel_layout".into(), "Alt+2".into());
+        // 当前窗口居中浮动，其它窗口保持原位。
+        hotkeys.insert("center_active".into(), "Alt+3".into());
         for name in [
             "layout_quarter", "layout_top_bottom", "layout_left_right",
             "layout_left1_right2", "layout_top1_bottom2", "layout_left2_right1",
@@ -203,6 +205,7 @@ mod tests {
         // 面板快捷键补上默认值（0.5.48 起避开系统工作区键）。
         assert_eq!(hm.get("panel_window").unwrap(), "Alt+1");
         assert_eq!(hm.get("panel_layout").unwrap(), "Alt+2");
+        assert_eq!(hm.get("center_active").unwrap(), "Alt+3");
         // 用户自定义键不受影响。
         assert_eq!(hm.get("snapshot_1").unwrap(), "Super+Alt+1");
     }
@@ -216,6 +219,19 @@ mod tests {
         migrate_hotkeys(&mut hm);
         assert_eq!(hm.get("layout_quarter").unwrap(), "Ctrl+1");
         assert_eq!(hm.get("panel_window").unwrap(), "Alt+1");
+    }
+
+    #[test]
+    fn migrate_adds_center_active_without_overriding_custom_binding() {
+        let mut hm: std::collections::HashMap<String, String> = [
+            ("center_active", "Ctrl+Alt+C"),
+        ].iter().map(|(k, v)| (k.to_string(), v.to_string())).collect();
+        migrate_hotkeys(&mut hm);
+        assert_eq!(hm.get("center_active").unwrap(), "Ctrl+Alt+C");
+
+        let mut empty = std::collections::HashMap::new();
+        migrate_hotkeys(&mut empty);
+        assert_eq!(empty.get("center_active").unwrap(), "Alt+3");
     }
 
     #[test]

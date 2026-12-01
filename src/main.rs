@@ -702,10 +702,10 @@ fn panel(
                 }
             }
             // 面板「快捷键」页读取可修改的入口键：name=组合键，US 分隔。
-            // 只暴露面板入口两项，布局/快照键仍可由配置文件手动设置。
+            // 只暴露面板入口与居中快捷键，布局/快照键仍可由配置文件手动设置。
             "hotkeys" => {
                 let hk = &cfg.data.settings.hotkeys;
-                let entries: Vec<String> = ["panel_window", "panel_layout"]
+                let entries: Vec<String> = ["panel_window", "panel_layout", "center_active"]
                     .iter()
                     .map(|name| format!("{}={}", name, hk.get(*name).cloned().unwrap_or_default()))
                     .collect();
@@ -716,7 +716,7 @@ fn panel(
             "set_hotkey" => {
                 let name = fields.get(1).copied().unwrap_or("");
                 let binding = fields.get(2).copied().unwrap_or("");
-                if name != "panel_window" && name != "panel_layout" {
+                if name != "panel_window" && name != "panel_layout" && name != "center_active" {
                     format!("err\t{}", clean_msg("不支持修改这个快捷键"))
                 } else if !hotkeys::validate_binding(binding) {
                     format!("err\t{}", clean_msg("快捷键格式不对，请带 Ctrl/Alt/Shift/Super 再按一个键"))
@@ -1819,6 +1819,26 @@ async fn main() -> Result<()> {
                         let focus_id = x.active_window_info()?.map(|w| w.id.clone());
                         apply(&x, kind, &windows, focus_id.as_deref(), &areas, &cfg.data.settings)
                             .map(|_| ())
+                    }
+                    hotkeys::HotkeyAction::CenterActive => {
+                        // 只处理当前焦点窗口：从受管窗口池里按 X 的焦点 ID 取，
+                        // 面板自身（被 managed_windows 排除）拿到焦点时不会误居中。
+                        let windows = x.managed_windows(&cfg.data.settings)?;
+                        let areas = x.workareas()?;
+                        let focus_id = x.active_window_info()?.map(|w| w.id);
+                        let targets: Vec<_> = match focus_id.as_ref() {
+                            Some(id) => windows.into_iter().filter(|w| &w.id == id).collect(),
+                            None => Vec::new(),
+                        };
+                        apply(
+                            &x,
+                            LayoutKind::CenterFloat,
+                            &targets,
+                            focus_id.as_deref(),
+                            &areas,
+                            &cfg.data.settings,
+                        )
+                        .map(|_| ())
                     }
                     hotkeys::HotkeyAction::Snapshot(n) => {
                         if let Some(snap) = cfg.data.snapshots.get(n - 1).cloned() {
