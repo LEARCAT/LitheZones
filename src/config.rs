@@ -15,6 +15,9 @@ pub struct Settings {
     pub snapshot_restore_mode: String, // "relative" | "absolute"
     pub theme: String, // "auto" | "light" | "dark"
     pub hotkeys: HashMap<String, String>,
+    // 0.5.65：启动时自动打开管理面板。默认关闭，托盘启动只常驻不弹面板；
+    // 用户在面板「功能设置」页打开后才会在程序启动时自动弹出。
+    pub auto_open_panel: bool,
 }
 
 impl Default for Settings {
@@ -46,6 +49,7 @@ impl Default for Settings {
             snapshot_restore_mode: "relative".into(),
             theme: "auto".into(),
             hotkeys,
+            auto_open_panel: false,
         }
     }
 }
@@ -232,6 +236,26 @@ mod tests {
         let mut empty = std::collections::HashMap::new();
         migrate_hotkeys(&mut empty);
         assert_eq!(empty.get("center_active").unwrap(), "Alt+3");
+    }
+
+    #[test]
+    fn auto_open_panel_defaults_off_and_roundtrips() {
+        // 新装/老配置缺字段时都必须关闭：程序启动默认只起托盘，不弹面板。
+        let data = ConfigData::default();
+        assert!(!data.settings.auto_open_panel);
+        let json = serde_json::to_string(&data).unwrap();
+        let back: ConfigData = serde_json::from_str(&json).unwrap();
+        assert!(!back.settings.auto_open_panel);
+
+        // 老配置（无该字段）反序列化也应得到 false，不能报错。
+        let old = r#"{"settings":{"theme":"light"},"snapshots":[]}"#;
+        let old: ConfigData = serde_json::from_str(old).unwrap();
+        assert!(!old.settings.auto_open_panel);
+
+        // 用户打开开关后要能读回 true。
+        let on = r#"{"settings":{"auto_open_panel":true},"snapshots":[]}"#;
+        let on: ConfigData = serde_json::from_str(on).unwrap();
+        assert!(on.settings.auto_open_panel);
     }
 
     #[test]

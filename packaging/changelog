@@ -1,3 +1,12 @@
+lithezones (0.5.65) unstable; urgency=high
+
+  * 面板标签改名：「快捷键」→「功能设置」，「主题」→「主题颜色」。
+  * 功能设置页新增「启动时自动打开管理面板」开关，默认关闭：程序启动
+    （含开机自启）只驻留托盘，不再自动弹面板；主动点图标/按 Alt+1/2
+    仍立即打开。旧自启项从 --window-manager 静默迁移为 --tray。
+
+ -- 李军 <bodi@localhost>  Wed, 02 Dec 2026 09:46:08 +0800
+
 lithezones (0.5.64) unstable; urgency=high
 
   * 修复 NumLock/CapsLock 开启时所有 Alt 快捷键（含 Alt+3 居中浮动）失效：
@@ -5,7 +14,7 @@ lithezones (0.5.64) unstable; urgency=high
 
  -- 李军 <bodi@localhost>  Wed, 02 Dec 2026 06:36:00 +0800
 
-lithezones (0.5.64) unstable; urgency=high
+lithezones (0.5.63) unstable; urgency=high
 
   * 新增默认快捷键 Alt+3：把当前焦点窗口居中浮动，其它窗口保持原位；
     面板「快捷键」页可改键/恢复默认。

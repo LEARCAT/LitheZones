@@ -395,7 +395,7 @@ theme_name = "light"
 accent_name = _prefs.get("accent", "blue")
 if accent_name not in ACCENTS:
     accent_name = "blue"
-version = "0.5.64"
+version = "0.5.65"
 grid_rows = _pref_grid("grid_rows", 4)
 grid_cols = _pref_grid("grid_cols", 5)
 sort_mode = "default"
@@ -938,7 +938,7 @@ tabbar = tk.Frame(htext, bg=T["panel"])
 tabbar.pack(anchor="w")
 tab_btns = {}
 for _key, _text in (("window", "窗口排列"), ("layout", "布局管理"),
-                    ("hotkeys", "快捷键"), ("theme", "主题")):
+                    ("hotkeys", "功能设置"), ("theme", "主题颜色")):
     _lbl = tk.Label(tabbar, text=_text, bg=T["panel"])
     _lbl.pack(side="left", padx=(0, 16))
     _lbl.bind("<Button-1>", lambda ev, k=_key: switch_tab(k))
@@ -1822,7 +1822,7 @@ def ask_name(title, initial):
     return answer[0]
 
 
-# ================= 快捷键标签页 =================
+# ================= 功能设置标签页（快捷键 + 启动行为） =================
 # 面板入口键默认从 Rust 读回（下面 refresh_hotkeys()）。改键走 set_hotkey
 # 协议：Rust 校验、写盘、热重载 XGrabKey，无需重启程序。
 body_hk = tk.Frame(content, bg=T["bg"])
@@ -1840,7 +1840,7 @@ hk_right = tk.Frame(body_hk, bg=T["panel"],
                     highlightthickness=1, highlightbackground=T["border"])
 hk_right.pack(side="left", fill="both", expand=True)
 
-section(hk_left, "① 可修改的快捷键", top=12)
+section(hk_left, "① 快捷键设置", top=12)
 tk.Label(hk_left,
          text="点击「修改」，然后按下新的组合键。\n"
               "必须带 Ctrl / Alt / Shift / Super\n"
@@ -1951,14 +1951,65 @@ for _name, _label in HK_LABELS:
     hk_values[_name] = _val
     hk_btns[_name] = _btn
 
-section(hk_right, "② 说明", top=12)
+# 启动行为：默认只驻留托盘，不自动弹面板。开关状态存 config.json，
+# 由 Rust 读写（get/set_auto_open_panel），面板只负责显示和切换。
+section(hk_left, "② 自动弹出面板", top=14)
+auto_card = tk.Frame(hk_left, bg=T["soft"],
+                     highlightthickness=1, highlightbackground=T["border"])
+auto_card.pack(fill="x", padx=16, pady=(0, 6))
+auto_info = tk.Frame(auto_card, bg=T["soft"])
+auto_info.pack(side="left", fill="x", expand=True,
+               padx=(12, 4), pady=(8, 8))
+tk.Label(auto_info, text="程序启动时弹出面板", bg=T["soft"], fg=T["sub"],
+         font=tf(9), anchor="w").pack(anchor="w")
+tk.Label(auto_info, text="关闭时只驻留托盘，点图标或按快捷键仍能打开",
+         bg=T["soft"], fg=T["sub"], font=tf(8), anchor="w",
+         wraplength=180, justify="left").pack(anchor="w", pady=(2, 0))
+auto_open_panel = [False]
+
+
+def paint_auto_open_switch():
+    on = auto_open_panel[0]
+    auto_btn.config(text="已开启" if on else "已关闭",
+                    bg=T["accent"] if on else T["muted"],
+                    fg=T["on"] if on else T["sub"],
+                    activebackground=T["accent_hover"] if on else T["border"])
+
+
+def refresh_auto_open_panel():
+    ok, msg = send("get_auto_open_panel")
+    if not ok:
+        hk_status(msg or "读取启动设置失败", True)
+        return
+    auto_open_panel[0] = msg.strip() == "1"
+    paint_auto_open_switch()
+
+
+def toggle_auto_open_panel():
+    value = "0" if auto_open_panel[0] else "1"
+    ok, msg = send("set_auto_open_panel", value)
+    hk_status(msg if msg else ("已保存" if ok else "保存失败"), not ok)
+    if ok:
+        auto_open_panel[0] = value == "1"
+        paint_auto_open_switch()
+
+
+auto_btn = tk.Button(auto_card, text="已关闭", command=toggle_auto_open_panel,
+                     font=tf(9), bg=T["muted"], fg=T["sub"],
+                     activebackground=T["border"], activeforeground=T["sub"],
+                     relief="flat", bd=0, padx=8, pady=4)
+auto_btn.pack(side="right", padx=(4, 10), pady=8)
+
+section(hk_right, "③ 说明", top=12)
 hk_notes = tk.Label(hk_right,
          text="· 修改后立即生效，无需重启程序。\n"
               "· 配置保存在 ~/.config/lithezones/config.json。\n"
               "· 系统占用了 Super+1~9（切换工作区）和 Super+Shift+1~9（移动到工作区），请避开。\n"
               "· 若组合键已被别的程序抢先占用，本程序无法抢到，按键将不生效，请换一个组合。\n"
               "· Alt+3 只把当前焦点窗口居中浮动，其它窗口保持原位。\n"
-              "· 恢复默认会把三个快捷键重置为 Alt+1 / Alt+2 / Alt+3。",
+              "· 「自动弹出面板」默认关闭：开机只驻留托盘；打开后下次启动程序会自动弹面板。\n"
+              "· 无论开关如何，点桌面图标/任务栏图标、按 Alt+1/Alt+2 都会立即打开面板。\n"
+              "· 恢复默认会把三个快捷键重置为 Alt+1 / Alt+2 / Alt+3，不改变启动开关。",
          bg=T["panel"], fg=T["sub"], font=tf(9), justify="left",
          wraplength=660, anchor="w")
 hk_notes.pack(anchor="w", padx=16, pady=(0, 12))
@@ -2184,8 +2235,9 @@ def switch_tab(key):
     else:
         body_hk.pack(fill="both", expand=True, padx=16, pady=(12, 8))
         footer_hk.place(x=0, y=WIN_H - FOOTER_H, width=WIN_W, height=FOOTER_H)
-        subtitle.config(text="修改面板与居中快捷键 · 改完立即生效，无需重启")
+        subtitle.config(text="修改快捷键与启动行为 · 改完立即生效，无需重启")
         refresh_hotkeys()
+        refresh_auto_open_panel()
     active_footer = {"window": footer_win, "layout": footer_layout,
                      "theme": footer_theme}.get(key, footer_hk)
     active_footer.configure(height=58)

@@ -736,6 +736,25 @@ fn panel(
                     }
                 }
             }
+            // 0.5.65：面板「功能设置」页的启动开关。读回 0/1，写后立即落盘。
+            "get_auto_open_panel" => {
+                format!("ok\t{}", if cfg.data.settings.auto_open_panel { 1 } else { 0 })
+            }
+            "set_auto_open_panel" => {
+                let on = matches!(fields.get(1).copied().unwrap_or(""), "1" | "true");
+                cfg.data.settings.auto_open_panel = on;
+                match cfg.save() {
+                    Ok(_) => format!(
+                        "ok\t{}",
+                        clean_msg(if on { "已开启：启动时自动打开管理面板" }
+                                  else { "已关闭：启动时只驻留托盘" })
+                    ),
+                    Err(e) => format!(
+                        "err\t{}",
+                        clean_msg(&format!("保存配置失败：{}", e))
+                    ),
+                }
+            }
             // 0.5.52 机制改动：应用/加载布局后由 Rust 统一用 ICCCM
             // WM_CHANGE_STATE(IconicState) 最小化面板（等价 xdotool
             // windowminimize），Python 侧不再调用 Tk root.iconify()。
@@ -1129,6 +1148,23 @@ fn autostart_enabled() -> bool {
     autostart_path().exists()
 }
 
+/// 0.5.65：老版本（含 deepin 图形界面生成的自启项）Exec 带 --window-manager，
+/// 开机登录会直接弹面板。静默改成 --tray：只驻留托盘，是否弹面板交给
+/// auto_open_panel 开关。用户手动改过的其它字段一律保留。
+fn migrate_autostart_no_panel() {
+    let path = autostart_path();
+    let Ok(text) = std::fs::read_to_string(&path) else {
+        return;
+    };
+    if !text.contains("--window-manager") && !text.contains("--manage") {
+        return;
+    }
+    let fixed = text
+        .replace("--window-manager", "--tray")
+        .replace("--manage", "--tray");
+    let _ = std::fs::write(&path, fixed);
+}
+
 fn toggle_autostart(_cfg: &Config) -> Result<()> {
     let path = autostart_path();
     if path.exists() {
@@ -1138,6 +1174,8 @@ fn toggle_autostart(_cfg: &Config) -> Result<()> {
             std::fs::create_dir_all(parent)?;
         }
         let exe = std::env::current_exe()?;
+        // 0.5.65：开机自启只驻留托盘，不弹面板。要弹面板由「功能设置」页的
+        // auto_open_panel 开关控制；用户点启动器图标仍走 --window-manager 显式打开。
         std::fs::write(
             &path,
             format!(
@@ -1687,6 +1725,8 @@ async fn main() -> Result<()> {
         .await?;
 
     let cfg = Config::load();
+    // 0.5.65：把旧自启项的 --window-manager 归一为 --tray，避免开机弹面板。
+    migrate_autostart_no_panel();
     let menu_state = menu::publish(&conn, "/Menu").await?;
     refresh_menu(&cfg, &menu_state)?;
 
@@ -1757,8 +1797,13 @@ async fn main() -> Result<()> {
     let hotkey_reloader = hotkey.reloader();
     let mut hotkey_rx = hotkey.actions;
 
-    // 从桌面图标/启动器冷启动时，托盘已经就绪，立刻投递「窗口排列」。
-    if wants_window_manager {
+    // 0.5.65：程序启动默认只驻留托盘，不自动弹面板（用户可在「功能设置」页
+    // 打开开关恢复旧行为）。两种情况仍照常打开：
+    //   1) 用户主动点桌面图标/启动器（--window-manager），这是显式请求；
+    //   2) 面板开关 auto_open_panel 已开启。
+    // autostart 自启项在新版里用 --tray（见 toggle_autostart），所以开机不再弹面板。
+    let auto_open_panel = cfg.data.settings.auto_open_panel;
+    if wants_window_manager || auto_open_panel {
         if let Some(tx) = menu_state.click_tx.lock().unwrap().as_ref() {
             let _ = tx.send(ids::WINDOW_MANAGER);
         }
