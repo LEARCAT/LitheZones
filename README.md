@@ -19,6 +19,24 @@
 - 托盘菜单「软件更新」：自动检查 Gitee / GitHub Release，发现新版后下载 deb 并安装（免密 sudo → pkexec → 系统安装器逐级降级，密码不经过本程序）。
 - 点「应用布局」后面板最小化到任务栏，不是退出；再点任务栏图标即可恢复。
 
+## 界面预览
+
+**窗口排列**（九种预设布局、窗口缩略图/列表、按点击顺序分格）：
+
+![窗口排列](screenshots/window-arrange.png)
+
+**布局管理**（保存、加载、重命名布局快照）：
+
+![布局管理](screenshots/layout-manage.png)
+
+**功能设置**（快捷键 Alt+1/2/3 改键与恢复默认、自动弹出面板开关）：
+
+![功能设置](screenshots/function-settings.png)
+
+**主题颜色**（六种强调色即时生效）：
+
+![主题颜色](screenshots/theme-colors.png)
+
 ## 安装
 
 图形方式：双击 `lithezones_0.5.66_amd64.deb`，用系统安装器安装。
