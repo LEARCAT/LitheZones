@@ -36,7 +36,7 @@ fi
 
 # 安装后「开机启动」默认不勾选：postinst 不再写入 ~/.config/autostart。
 # 已存在的项一律保留（不覆盖、不删除），尊重用户此前的主动开启状态。
-# 想要开机启动时，用户在托盘菜单点「开机启动」，由 toggle_autostart 创建。
+# 应用内已移除「开机启动」开关；如需登录自启，请在系统「启动应用程序」设置里自行添加。
 
 # 刷新图标主题缓存，让 deepin dock / 启动器立即识别 lithezones 应用图标。
 # deepin V25 默认主题是 bloom（hicolor 被 excluded-icon-themes 排除），

@@ -395,7 +395,7 @@ theme_name = "light"
 accent_name = _prefs.get("accent", "blue")
 if accent_name not in ACCENTS:
     accent_name = "blue"
-version = "0.5.65"
+version = "0.5.66"
 grid_rows = _pref_grid("grid_rows", 4)
 grid_cols = _pref_grid("grid_cols", 5)
 sort_mode = "default"
@@ -2007,8 +2007,9 @@ hk_notes = tk.Label(hk_right,
               "· 系统占用了 Super+1~9（切换工作区）和 Super+Shift+1~9（移动到工作区），请避开。\n"
               "· 若组合键已被别的程序抢先占用，本程序无法抢到，按键将不生效，请换一个组合。\n"
               "· Alt+3 只把当前焦点窗口居中浮动，其它窗口保持原位。\n"
-              "· 「自动弹出面板」默认关闭：开机只驻留托盘；打开后下次启动程序会自动弹面板。\n"
-              "· 无论开关如何，点桌面图标/任务栏图标、按 Alt+1/Alt+2 都会立即打开面板。\n"
+              "· 「自动弹出面板」默认关闭：程序启动（含开机自启、会话恢复）只驻留托盘；打开后下次启动会自动弹面板。\n"
+              "· 无论开关如何，点托盘图标、按 Alt+1/Alt+2 都会立即打开面板。\n"
+              "· 程序未运行时点启动器图标只启动托盘；托盘已有实例时点启动器图标会切到面板。\n"
               "· 恢复默认会把三个快捷键重置为 Alt+1 / Alt+2 / Alt+3，不改变启动开关。",
          bg=T["panel"], fg=T["sub"], font=tf(9), justify="left",
          wraplength=660, anchor="w")

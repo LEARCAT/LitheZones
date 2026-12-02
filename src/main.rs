@@ -91,7 +91,7 @@ async fn self_heal_respawn(conn: &zbus::Connection, reason: &str) -> bool {
     let exe = std::env::current_exe().ok();
     if let Some(exe) = exe {
         let _ = std::process::Command::new(exe)
-            .arg("--window-manager")
+            .arg("--open-panel")
             .stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(Stdio::null())
@@ -116,7 +116,7 @@ async fn handle_menu_click(
     match id {
         // 窗口排列 / 布局管理现在共用一个面板窗口，左上角标签切换。
         // 菜单入口只决定初始标签，不再各起一个独立进程。
-        ids::WINDOW_MANAGER | ids::LAYOUT_MANAGER => {
+        ids::WINDOW_MANAGER | ids::LAYOUT_MANAGER | ids::SETTINGS => {
             let settings = cfg.data.settings.clone();
             // 活壳检测（注销/重登后 X server 重启，本进程 X11 连接已失效）：
             // 这里任何 X11 查询失败都说明当前 display 已不可用。旧逻辑用 `?`
@@ -146,7 +146,11 @@ async fn handle_menu_click(
                 }
             }
             let initial = LayoutKind::Quarter;
-            let tab = if id == ids::WINDOW_MANAGER { "window" } else { "layout" };
+            let tab = match id {
+                ids::WINDOW_MANAGER => "window",
+                ids::LAYOUT_MANAGER => "layout",
+                _ => "hotkeys",
+            };
             // 面板"是否开着"以真实窗口为准，不能只信 open 标志。
             // 历史 bug：open=true 但面板窗口早已关闭/崩溃（panel() 卡在 stdout
             // 循环、cfg 回传丢失）时，open 永远停在 true，此后每次点击都只往
@@ -269,15 +273,6 @@ async fn handle_menu_click(
         ids::RELOAD_CONFIG => {
             *cfg = Config::load();
             refresh_menu(cfg, menu_state)?;
-        }
-        ids::AUTOSTART => {
-            toggle_autostart(cfg)?;
-            refresh_menu(cfg, menu_state)?;
-            notify(if autostart_enabled() {
-                "已开启开机启动"
-            } else {
-                "已关闭开机启动"
-            });
         }
         ids::UPDATE => {
             // 检查+下载可能耗时几十秒，放进 blocking 线程，不卡托盘主循环。
@@ -1134,18 +1129,13 @@ fn notify_progress(title: &str, body: &str, percent: u32, replaces_id: u32) -> O
 }
 
 fn refresh_menu(cfg: &Config, state: &MenuState) -> Result<()> {
-    let autostart = autostart_enabled();
     state.set_dark(cfg.is_dark());
-    state.set_items(menu::build_menu_items(&cfg.data.snapshots, autostart));
+    state.set_items(menu::build_menu_items(&cfg.data.snapshots));
     Ok(())
 }
 
 fn autostart_path() -> std::path::PathBuf {
     config::dirs_home().join(".config/autostart/lithezones.desktop")
-}
-
-fn autostart_enabled() -> bool {
-    autostart_path().exists()
 }
 
 /// 0.5.65：老版本（含 deepin 图形界面生成的自启项）Exec 带 --window-manager，
@@ -1163,30 +1153,6 @@ fn migrate_autostart_no_panel() {
         .replace("--window-manager", "--tray")
         .replace("--manage", "--tray");
     let _ = std::fs::write(&path, fixed);
-}
-
-fn toggle_autostart(_cfg: &Config) -> Result<()> {
-    let path = autostart_path();
-    if path.exists() {
-        std::fs::remove_file(&path)?;
-    } else {
-        if let Some(parent) = path.parent() {
-            std::fs::create_dir_all(parent)?;
-        }
-        let exe = std::env::current_exe()?;
-        // 0.5.65：开机自启只驻留托盘，不弹面板。要弹面板由「功能设置」页的
-        // auto_open_panel 开关控制；用户点启动器图标仍走 --window-manager 显式打开。
-        std::fs::write(
-            &path,
-            format!(
-                "[Desktop Entry]\nType=Application\nName=轻格分窗\n\
-                 Comment=LitheZones 轻量窗口布局工具\nExec={} --tray\n\
-                 Terminal=false\nNoDisplay=true\nX-GNOME-Autostart-enabled=true\n",
-                exe.display()
-            ),
-        )?;
-    }
-    Ok(())
 }
 
 /// 把轻格分窗固定到 deepin dock，让任务栏常驻显示启动器图标。
@@ -1358,10 +1324,15 @@ fn wait_for_install_then_start(deb: &std::path::PathBuf) {
 #[tokio::main]
 async fn main() -> Result<()> {
     let args: Vec<String> = std::env::args().collect();
-    // 桌面图标/启动器点击时带此参数：直接打开窗口排列；未启动则先启动托盘。
-    let wants_window_manager = args
-        .iter()
-        .any(|a| a == "--window-manager" || a == "--manage");
+    // --window-manager/--manage 是托盘菜单/启动器用的「已有实例时打开面板」请求；
+    // 冷启动（含 autostart、会话恢复、点启动器图标）不再据此弹面板，是否弹由
+    // 「自动弹出面板」开关决定。真正需要冷启动后弹面板的是自愈重启，它传
+    // 内部参数 --open-panel，只对本次启动生效、不写配置。
+    let wants_open_panel = args.iter().any(|a| a == "--open-panel");
+    let wants_window_manager = wants_open_panel
+        || args
+            .iter()
+            .any(|a| a == "--window-manager" || a == "--manage");
 
     // --version / --check 不需要 D-Bus
     if args.iter().any(|a| a == "--version") {
@@ -1797,13 +1768,12 @@ async fn main() -> Result<()> {
     let hotkey_reloader = hotkey.reloader();
     let mut hotkey_rx = hotkey.actions;
 
-    // 0.5.65：程序启动默认只驻留托盘，不自动弹面板（用户可在「功能设置」页
-    // 打开开关恢复旧行为）。两种情况仍照常打开：
-    //   1) 用户主动点桌面图标/启动器（--window-manager），这是显式请求；
-    //   2) 面板开关 auto_open_panel 已开启。
-    // autostart 自启项在新版里用 --tray（见 toggle_autostart），所以开机不再弹面板。
+    // 程序启动默认只驻留托盘，不自动弹面板（用户可在「功能设置」页打开开关恢复）。
+    // 注意 --window-manager 只服务「已有实例时打开面板」；冷启动路径（autostart、
+    // deepin 会话恢复、点启动器图标）一律不再据此弹面板。唯一例外的冷启动是
+    // 自愈重启传入的 --open-panel，以及面板开关 auto_open_panel 已开启。
     let auto_open_panel = cfg.data.settings.auto_open_panel;
-    if wants_window_manager || auto_open_panel {
+    if wants_open_panel || auto_open_panel {
         if let Some(tx) = menu_state.click_tx.lock().unwrap().as_ref() {
             let _ = tx.send(ids::WINDOW_MANAGER);
         }

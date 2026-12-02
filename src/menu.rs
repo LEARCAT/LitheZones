@@ -43,9 +43,6 @@ impl MenuItem {
     fn action(id: i32, label: impl Into<String>) -> Self {
         Self { id, label: label.into(), checkable: false, checked: false, separator: false, icon_key: None }
     }
-    fn check(id: i32, label: impl Into<String>, checked: bool) -> Self {
-        Self { id, label: label.into(), checkable: true, checked, separator: false, icon_key: None }
-    }
 }
 
 /// 菜单状态：保存所有项，供 D-Bus 接口查询。
@@ -242,7 +239,8 @@ pub async fn publish(conn: &Connection, path: &str) -> zbus::Result<MenuState> {
 /// 菜单 ID 常量（与 menu.rs 中的定义对应）。
 pub mod ids {
     pub const RELOAD_CONFIG: i32 = 60;
-    pub const AUTOSTART: i32 = 62;
+    /// 托盘第三项：打开面板「功能设置」标签（快捷键与自动弹出面板设置）。
+    pub const SETTINGS: i32 = 62;
     /// 托盘菜单第一项：打开统一的窗口排列面板
     pub const WINDOW_MANAGER: i32 = 50;
     /// 打开统一的「布局管理」窗口（保存 / 加载 / 删除 / 重命名）
@@ -252,14 +250,30 @@ pub mod ids {
     pub const QUIT: i32 = 99;
 }
 
-/// 托盘菜单：固定五项（窗口排列 / 布局管理 / 开机启动 / 软件更新 / 退出软件）。
-/// 保存、加载、删除、重命名布局全部收进统一的「布局管理」窗口。
-pub fn build_menu_items(_snapshots: &[crate::model::Snapshot], autostart: bool) -> Vec<MenuItem> {
+/// 托盘菜单：固定五项（窗口排列 / 布局管理 / 功能设置 / 软件更新 / 退出软件）。
+/// 保存、加载、删除、重命名布局全部收进统一的「布局管理」窗口；启动行为开关
+/// 只剩「自动弹出面板」，收进「功能设置」页。
+pub fn build_menu_items(_snapshots: &[crate::model::Snapshot]) -> Vec<MenuItem> {
     let mut items = Vec::new();
     items.push(MenuItem::action(ids::WINDOW_MANAGER, "窗口排列"));
     items.push(MenuItem::action(ids::LAYOUT_MANAGER, "布局管理"));
-    items.push(MenuItem::check(ids::AUTOSTART, "开机启动", autostart));
+    items.push(MenuItem::action(ids::SETTINGS, "功能设置"));
     items.push(MenuItem::action(ids::UPDATE, "软件更新"));
     items.push(MenuItem::action(ids::QUIT, "退出软件"));
     items
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn tray_menu_uses_settings_instead_of_autostart() {
+        let items = build_menu_items(&[]);
+        assert_eq!(items.len(), 5);
+        assert_eq!(items[2].id, ids::SETTINGS);
+        assert_eq!(items[2].label, "功能设置");
+        assert!(!items.iter().any(|i| i.label == "开机启动"));
+        assert!(items.iter().all(|i| !i.checkable));
+    }
 }
