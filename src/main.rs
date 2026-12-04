@@ -7,6 +7,7 @@ mod hotkeys;
 mod layout;
 mod menu;
 mod model;
+mod rules;
 mod snapshot;
 mod tray;
 mod updater;
@@ -22,7 +23,7 @@ use enumflags2::BitFlags;
 use std::io::{BufRead, BufReader, Write};
 use std::process::{ChildStdin, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 use tokio::sync::mpsc;
 use zbus::connection;
@@ -33,6 +34,24 @@ use zbus::zvariant::Value;
 /// 而 stdin/stdout 协议本身用 TAB 分行，所以这里不能复用这两种字符。
 const US: char = '\u{1f}';
 const RS: char = '\u{1e}';
+
+/// 对外展示版本。Cargo 的 semver 不允许 patch 段前导零，crate 内部为
+/// 0.6.0；deb / 面板 / CLI / tag 对外统一使用 0.6.00。
+const APP_VERSION: &str = "0.6.00";
+
+/// 打开面板前的 Python 环境探测脚本。用 concat! 而非反斜杠续行——后者会吃掉
+/// 行首空白，让 `try:` / `except:` 下的语句失去缩进，抛 IndentationError 退出 1，
+/// 被误判成「缺少 python3」弹出错误提示（0.6.00 踩坑）。
+/// 退出码：0=环境就绪，2=Python 版本不符，3=缺 PyQt5。
+const PY_ENV_PROBE: &str = concat!(
+    "import sys\n",
+    "if sys.version_info[:2] != (3, 12): sys.exit(2)\n",
+    "try:\n",
+    "    import PyQt5.QtWidgets\n",
+    "except ImportError:\n",
+    "    sys.exit(3)\n",
+    "sys.exit(0)\n",
+);
 
 /// 面板会话共享状态。面板的 stdin/stdout 循环运行在独立阻塞线程里，
 /// 主事件循环不再被"面板开着"这件事卡住——否则托盘点击、快捷键、退出信号
@@ -229,20 +248,23 @@ async fn handle_menu_click(
                 let deadline = Instant::now() + Duration::from_secs(6);
                 while raiser_alive.load(Ordering::Acquire) && Instant::now() < deadline {
                     if let Some(id) = find_panel_window() {
-                        // 等 Tk 把 withdraw→deiconify 切换做完再置前，避免抢在竞态中间。
-                        std::thread::sleep(Duration::from_millis(350));
+                        // 面板现在是 PyQt5，main() 里已自行 raise_/activateWindow；
+                        // 这里只做兜底置前。旧 Tk 需要盲等 350ms 避开
+                        // withdraw→deiconify 竞态，PyQt5 无此问题，缩短到 60ms。
+                        std::thread::sleep(Duration::from_millis(60));
                         // 用户刚点「应用/加载」主动最小化时不能再置前。
                         if raiser_alive.load(Ordering::Acquire)
                             && !raiser_self_min.load(Ordering::Acquire)
                         {
                             // 顺带把顶层窗口的 WM_CLASS 改成 lithezones，让 dock
-                            // 把面板和启动器图标关联起来（Tk 默认是 tk/Tk）。
+                            // 把面板和启动器图标关联起来。
                             let _ = raiser_x.set_wm_class(&id, "lithezones", "LitheZones");
                             activate_panel_by_id(&id);
                         }
                         break; // 只置前一次，之后完全放手，尊重用户最小化。
                     }
-                    std::thread::sleep(Duration::from_millis(150));
+                    // 40ms 轮询：窗口一出现就置前（wmctrl -l 实测约 13ms）。
+                    std::thread::sleep(Duration::from_millis(40));
                 }
             });
             let owned_self_min = panel_ctl.self_minimized.clone();
@@ -288,7 +310,7 @@ async fn handle_menu_click(
                 let id = notify_progress("软件更新", "正在检查更新…", 0, 0).unwrap_or(0);
 
                 // 2) 下载阶段静默，不逐百分比推送通知
-                let (msg, deb) = updater::prepare_update(env!("CARGO_PKG_VERSION"), None);
+                let (msg, deb) = updater::prepare_update(APP_VERSION, None);
                 crate::vlog!("软件更新准备: {}", msg);
 
                 // 3) 只发一条结果通知（标准桌面替换头那条；deepin 上呈现为头尾两条）
@@ -570,34 +592,39 @@ fn panel(
     } else {
         "python3"
     };
-    // deepin V23 默认可能不带 python3-tk；control 不再把它列为硬依赖，
-    // 否则 dpkg 直接在依赖阶段失败、postinst 的友好提示根本没机会显示。
-    // 这里在打开面板前再查一次，缺依赖时用桌面通知 + stderr 明确告知用户。
-    let probe = std::process::Command::new(py)
-        .arg("-c")
-        .arg("import sys, tkinter; sys.exit(0 if sys.version_info[:2] == (3, 12) else 2)")
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .status();
-    match probe {
-        Ok(s) if s.success() => {}
-        Ok(s) if s.code() == Some(2) => {
-            let msg = "管理面板需要 python3 3.12（当前系统 python3 版本不匹配），请安装 python3.12 后重试。";
-            notify(msg);
-            anyhow::bail!(msg);
+    // 0.5.67 起面板整体改为 PyQt5。deepin 精简镜像可能不带 python3-pyqt5；
+    // control 不把它列为硬依赖，避免 dpkg 在依赖阶段直接失败、postinst 的友好
+    // 提示没机会显示。这里在打开面板前查一次，缺依赖时用通知告知。
+    //
+    // 提速：原来拆成「查 Python 版本」+「import PyQt5」两次独立子进程
+    // （实测 91ms + 143ms = 234ms，每次点托盘都要付），合并为一次调用，
+    // 退出码区分原因；结果用 OnceLock 缓存，同一进程内后续点击直接复用。
+    static ENV_CHECK: OnceLock<Result<(), i32>> = OnceLock::new();
+    let checked = ENV_CHECK.get_or_init(|| {
+        // 一次进程内同时做两件事：版本不对退 2，PyQt5 缺失退 3，
+        // Python 本身不存在/不可执行退 1。脚本用 concat! 常量，缩进不会被吃掉。
+        match std::process::Command::new(py).arg("-c").arg(PY_ENV_PROBE)
+            .stdout(Stdio::null()).stderr(Stdio::null()).status() {
+            Ok(s) if s.success() => Ok(()),
+            Ok(s) => Err(s.code().unwrap_or(1)),
+            Err(_) => Err(1),
         }
-        _ => {
-            let msg = "缺少 python3-tk，管理面板无法打开。请在终端执行：sudo apt install python3-tk";
-            notify(msg);
-            anyhow::bail!(msg);
-        }
+    });
+    if let Err(code) = checked {
+        let msg = match code {
+            2 => "管理面板需要 python3 3.12（当前系统 python3 版本不匹配），请安装 python3.12 后重试。",
+            3 => "缺少 python3-pyqt5，管理面板无法打开。请在终端执行：sudo apt install python3-pyqt5",
+            _ => "缺少 python3，管理面板无法打开。请在终端执行：sudo apt install python3",
+        };
+        notify(msg);
+        anyhow::bail!(msg);
     }
     let mut cmd = std::process::Command::new(py);
     cmd.arg(&script)
         .arg(format!("--tab={}", tab))
         .arg(format!("--layout={}", initial.slug()))
         .arg(format!("--theme={}", if dark { "dark" } else { "light" }))
-        .arg(format!("--version={}", env!("CARGO_PKG_VERSION")))
+        .arg(format!("--version={}", APP_VERSION))
         // 计数与预览矩形都用完整候选池（含被收起的窗口），和下面传给 Python 的
         // 窗口卡片一致。此前用只含可见窗口的 windows，导致面板提示「2 个可管理
         // 窗口」而实际卡片更多，保存/加载看着像丢窗口。
@@ -650,6 +677,18 @@ fn panel(
                     .get(1)
                     .and_then(|s| kind_from_slug(s))
                     .unwrap_or(initial);
+                // 自由排列在命令末尾追加一个 JSON 数组，逐窗口给出百分比区域。
+                // 单个字段，不会和 US/RS 协议冲突；没有 JSON 时仍走原有预设布局。
+                let mut custom: Option<Vec<model::FreeSlot>> = None;
+                let mut custom_err: Option<String> = None;
+                if let Some(json) = fields.last() {
+                    if json.trim_start().starts_with('[') || json.trim_start().starts_with('{') {
+                        match serde_json::from_str::<Vec<model::FreeSlot>>(json) {
+                            Ok(slots) => custom = Some(slots),
+                            Err(e) => custom_err = Some(e.to_string()),
+                        }
+                    }
+                }
                 // 面板开着时会自动刷新窗口列表，用户可能勾选了面板打开后才出现
                 // 的窗口。必须按点击应用这一刻的实时窗口池解析 ID，不能再用
                 // pool（打开面板时的旧快照），否则新窗口会被当成"未勾选"。
@@ -659,21 +698,34 @@ fn panel(
                 })();
                 match live {
                     Ok((live_pool, live_areas)) => {
-                        let mut chosen = Vec::new();
-                        for id in fields.iter().skip(2) {
-                            if let Some(w) = live_pool.iter().find(|w| w.id == *id) {
-                                chosen.push(w.clone());
-                            }
-                        }
-                        if chosen.is_empty() {
-                            format!("err\t{}", clean_msg("未勾选任何窗口"))
+                        if let Some(e) = custom_err {
+                            format!("err\t{}", clean_msg(&format!("自由排列参数错误：{}", e)))
                         } else {
-                            // 面板里用户按卡片/列表序号勾选；传 None 让窗口严格
-                            // 按该顺序落槽，不再把打开面板前的焦点窗口抢到第一个。
-                            match apply(x, kind, &chosen, None, &live_areas, &live_settings) {
-                                Ok(_) => format!("ok\t{}", clean_msg("布局已应用")),
-                                Err(e) => {
-                                    format!("err\t{}", clean_msg(&format!("布局失败：{}", e)))
+                            let mut chosen = Vec::new();
+                            for id in fields.iter().skip(2)
+                                .filter(|s| !s.starts_with('[') && !s.starts_with('{'))
+                            {
+                                if let Some(w) = live_pool.iter().find(|w| w.id == *id) {
+                                    chosen.push(w.clone());
+                                }
+                            }
+                            if chosen.is_empty() {
+                                format!("err\t{}", clean_msg("未勾选任何窗口"))
+                            } else {
+                                // 面板里用户按卡片/列表序号勾选；传 None 让窗口严格
+                                // 按该顺序落槽，不再把打开面板前的焦点窗口抢到第一个。
+                                let result = if let Some(slots) = custom {
+                                    layout::apply_custom(
+                                        x, &chosen, &slots, &live_areas, &live_settings,
+                                    )
+                                } else {
+                                    apply(x, kind, &chosen, None, &live_areas, &live_settings)
+                                };
+                                match result {
+                                    Ok(_) => format!("ok\t{}", clean_msg("布局已应用")),
+                                    Err(e) => {
+                                        format!("err\t{}", clean_msg(&format!("布局失败：{}", e)))
+                                    }
                                 }
                             }
                         }
@@ -700,7 +752,7 @@ fn panel(
             // 只暴露面板入口与居中快捷键，布局/快照键仍可由配置文件手动设置。
             "hotkeys" => {
                 let hk = &cfg.data.settings.hotkeys;
-                let entries: Vec<String> = ["panel_window", "panel_layout", "center_active"]
+                let entries: Vec<String> = ["panel_window", "panel_layout", "center_active", "apply_rule"]
                     .iter()
                     .map(|name| format!("{}={}", name, hk.get(*name).cloned().unwrap_or_default()))
                     .collect();
@@ -711,7 +763,7 @@ fn panel(
             "set_hotkey" => {
                 let name = fields.get(1).copied().unwrap_or("");
                 let binding = fields.get(2).copied().unwrap_or("");
-                if name != "panel_window" && name != "panel_layout" && name != "center_active" {
+                if name != "panel_window" && name != "panel_layout" && name != "center_active" && name != "apply_rule" {
                     format!("err\t{}", clean_msg("不支持修改这个快捷键"))
                 } else if !hotkeys::validate_binding(binding) {
                     format!("err\t{}", clean_msg("快捷键格式不对，请带 Ctrl/Alt/Shift/Super 再按一个键"))
@@ -729,6 +781,84 @@ fn panel(
                             clean_msg(&format!("保存配置失败：{}", e))
                         ),
                     }
+                }
+            }
+            // 窗口规则：用 JSON 在面板与 Rust 间传整组规则（字段多、含自定义矩形，
+            // 用 US/RS 分隔容易踩转义坑）；总开关单独一条命令，改完立即落盘。
+            "get_rules" => {
+                let json = serde_json::to_string(&cfg.data.settings.window_rules)
+                    .unwrap_or_else(|_| "[]".to_string());
+                format!("ok\t{}\t{}", if cfg.data.settings.rules_enabled { 1 } else { 0 }, json)
+            }
+            // 窗口规则「匹配文本」的候选来源：当前已有窗口的标题 / 类名 / 进程名，
+            // 面板按当前匹配字段筛选展示，用户点选即可填入，避免依赖输入法打中文。
+            "rule_candidates" => {
+                let live_settings = cfg.data.settings.clone();
+                match live_panel_pool(x, &live_settings, focus_id) {
+                    Ok(pool) => {
+                        let list: Vec<serde_json::Value> = pool.iter().map(|w| {
+                            serde_json::json!({
+                                "title": clean_msg(&w.title),
+                                "class": clean_msg(&w.class),
+                                "process": clean_msg(
+                                    &rules::process_name(w.pid).unwrap_or_else(|| w.class.clone())
+                                ),
+                            })
+                        }).collect();
+                        let json = serde_json::to_string(&list)
+                            .unwrap_or_else(|_| "[]".to_string());
+                        format!("ok\t{}", json)
+                    }
+                    Err(e) => format!(
+                        "err\t{}",
+                        clean_msg(&format!("读取窗口列表失败：{}", e))
+                    ),
+                }
+            }
+            "set_rules" => {
+                let on = matches!(fields.get(1).copied().unwrap_or(""), "1" | "true");
+                let json = fields.get(2).copied().unwrap_or("[]");
+                match serde_json::from_str::<Vec<model::WindowRule>>(json) {
+                    Ok(parsed) => {
+                        cfg.data.settings.rules_enabled = on;
+                        cfg.data.settings.window_rules = parsed;
+                        match cfg.save() {
+                            Ok(_) => {
+                                let _ = cfg_tx.send(PanelUpdate::Config(cfg.clone()));
+                                // 保存即对「当前可见且命中」的窗口应用一次：用户改完规则
+                                // 立刻能看到效果，不必等下次重开。hidden 窗口留给
+                                // 主循环的 hidden→visible 触发，避免对最小化窗口做无效几何操作。
+                                let mut applied = 0usize;
+                                if on {
+                                    if let Ok(live) = x.managed_windows(&cfg.data.settings) {
+                                        for w in &live {
+                                            if rules::should_skip(w) {
+                                                continue;
+                                            }
+                                            if let Some(rule) = rules::first_match(
+                                                &cfg.data.settings.window_rules, w,
+                                            ) {
+                                                let rule = rule.clone();
+                                                if rules::apply_rule(
+                                                    x, w, &rule, &cfg.data.settings,
+                                                ).is_ok() {
+                                                    applied += 1;
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                                let msg = if applied > 0 {
+                                    format!("窗口规则已保存，已对 {} 个窗口生效", applied)
+                                } else {
+                                    "窗口规则已保存".to_string()
+                                };
+                                format!("ok\t{}", clean_msg(&msg))
+                            }
+                            Err(e) => format!("err\t{}", clean_msg(&format!("保存失败：{}", e))),
+                        }
+                    }
+                    Err(e) => format!("err\t{}", clean_msg(&format!("规则格式错误：{}", e))),
                 }
             }
             // 0.5.65：面板「功能设置」页的启动开关。读回 0/1，写后立即落盘。
@@ -1336,7 +1466,7 @@ async fn main() -> Result<()> {
 
     // --version / --check 不需要 D-Bus
     if args.iter().any(|a| a == "--version") {
-        println!("lithezones {}", env!("CARGO_PKG_VERSION"));
+        println!("lithezones {}", APP_VERSION);
         return Ok(());
     }
     // 安装等待助手：系统安装器完成安装后清理缓存 deb 并自动拉起新版（见 spawn_waiter）。
@@ -1372,9 +1502,9 @@ async fn main() -> Result<()> {
     // 诊断用：手动跑一次更新检查，打印结果（不下载不安装）。
     // 验证「有新版提示、无新版静默」逻辑，不必真等上线一个新版。
     if args.iter().any(|a| a == "--check-update") {
-        match updater::startup_notice(env!("CARGO_PKG_VERSION")) {
+        match updater::startup_notice(APP_VERSION) {
             Some(msg) => println!("需要更新：{}", msg),
-            None => println!("当前已是最新版本 {}，无需更新", env!("CARGO_PKG_VERSION")),
+            None => println!("当前已是最新版本 {}，无需更新", APP_VERSION),
         }
         return Ok(());
     }
@@ -1510,7 +1640,7 @@ async fn main() -> Result<()> {
         std::env::current_exe()
             .map(|p| p.display().to_string())
             .unwrap_or_default(),
-        env!("CARGO_PKG_VERSION")
+        APP_VERSION
     );
     let existing: std::result::Result<String, _> = conn
         .call_method(Some(APP_BUS_NAME), APP_PATH, Some(APP_IFACE), "Identity", &())
@@ -1782,13 +1912,13 @@ async fn main() -> Result<()> {
     // 抢占成功后先清掉上一版本遗留的孤儿面板窗口，再打开本版本的新面板。
     // 否则旧面板会浮在新版之上，用户永远看到旧配色/旧逻辑。
     close_stale_panel_windows();
-    eprintln!("lithezones {} 已启动", env!("CARGO_PKG_VERSION"));
+    eprintln!("lithezones {} 已启动", APP_VERSION);
 
     // 启动时检查一次更新：有新版本弹一次通知，已是最新或网络不可达则完全静默。
     // 放在真正成为托盘实例之后（上面 return 分支已排除非主实例），每个进程只跑一次；
     // spawn_blocking 让curl 请求不卡托盘主循环，用户点菜单/面板不受影响。
     tokio::task::spawn_blocking(|| {
-        if let Some(msg) = updater::startup_notice(env!("CARGO_PKG_VERSION")) {
+        if let Some(msg) = updater::startup_notice(APP_VERSION) {
             notify(&msg);
         }
     });
@@ -1806,6 +1936,36 @@ async fn main() -> Result<()> {
                 .status();
         });
     }
+
+    // 窗口规则：启动时把当前已存在窗口记入 seen——规则只作用于「之后新出现」的
+    // 窗口，登录时已打开的软件不会被突然重排。pending 存发现 XID 的时刻，
+    // 延迟 300ms 等标题/类名稳定后再匹配（deepin 下窗口先 map 后设 title 是常态）。
+    // 注意：这里用含 hidden 的窗口池，避免最小化窗口被排除后 XID 错漏。
+    let mut rule_seen: std::collections::HashSet<String> = std::collections::HashSet::new();
+    if let Ok(existing) = x.managed_windows_with_hidden(&cfg.data.settings) {
+        rule_seen.extend(existing.iter().map(|w| w.id.clone()));
+    }
+    // 记录每个 XID 上次的 hidden 状态：从「最小化」恢复为可见时视为重新出现，
+    // 再触发一次规则（用户关掉/重开程序，XID 常被 WM 复用，仅靠 seen 会漏）。
+    let mut rule_hidden: std::collections::HashMap<String, bool> =
+        std::collections::HashMap::new();
+    // XID 复用/重新出现检测：
+    // - rule_sig 记录每个 XID 的类名+PID，变了说明 WM 把同一 XID 分给了新进程；
+    // - rule_missing 记录从窗口池消失的时刻，连续消失 1.5s 以上就从 seen 清除，
+    //   下次再出现按「新窗口」重新匹配（用户关掉程序再打开的场景）。
+    let mut rule_sig: std::collections::HashMap<String, (String, i32)> =
+        std::collections::HashMap::new();
+    let mut rule_missing: std::collections::HashMap<String, Instant> =
+        std::collections::HashMap::new();
+    if let Ok(existing) = x.managed_windows_with_hidden(&cfg.data.settings) {
+        for w in existing {
+            rule_hidden.insert(w.id.clone(), w.hidden);
+            rule_sig.insert(w.id.clone(), (w.class.clone(), w.pid));
+        }
+    }
+    let mut rule_pending: Vec<(String, Instant)> = Vec::new();
+    let mut rule_ticker = tokio::time::interval(std::time::Duration::from_millis(700));
+    rule_ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
 
     // 菜单点击、快捷键与退出信号主循环
     // pending_update: 下载完成但尚未安装的 deb。设置后主循环立即退出，
@@ -1855,6 +2015,28 @@ async fn main() -> Result<()> {
                         )
                         .map(|_| ())
                     }
+                    hotkeys::HotkeyAction::ApplyRule => {
+                        // 只处理当前焦点窗口：Alt+4 是手动「按规则复位」，
+                        // 忽略自动规则的 seen 集合（已处理过的窗口也能复位）。
+                        let windows = x.managed_windows(&cfg.data.settings)?;
+                        let focus_id = x.active_window_info()?.map(|w| w.id);
+                        let target = focus_id
+                            .as_ref()
+                            .and_then(|id| windows.iter().find(|w| &w.id == id));
+                        match target {
+                            Some(win) => match rules::first_match(&cfg.data.settings.window_rules, win) {
+                                Some(rule) => {
+                                    let rule = rule.clone();
+                                    rules::apply_rule(&x, win, &rule, &cfg.data.settings)
+                                }
+                                None => {
+                                    notify("当前窗口没有匹配的窗口规则");
+                                    Ok(())
+                                }
+                            },
+                            None => Ok(()),
+                        }
+                    }
                     hotkeys::HotkeyAction::Snapshot(n) => {
                         if let Some(snap) = cfg.data.snapshots.get(n - 1).cloned() {
                             let windows = x.managed_windows(&cfg.data.settings)?;
@@ -1898,6 +2080,73 @@ async fn main() -> Result<()> {
                     PanelUpdate::Closed => {
                         panel_ctl.open.store(false, Ordering::Release);
                         *panel_ctl.opened_at.lock().unwrap() = None;
+                    }
+                }
+            }
+            // 窗口规则轮询：700ms 一次。发现新 XID 先记时刻，300ms 后再匹配，
+            // 避免 deepin 下窗口先 map 后设 title 导致匹配失败/错配。
+            _ = rule_ticker.tick() => {
+                if cfg.data.settings.rules_enabled && !cfg.data.settings.window_rules.is_empty() {
+                    let now = Instant::now();
+                    // 用含 hidden 的池：最小化启动的程序也要能被规则看到。
+                    if let Ok(windows) = x.managed_windows_with_hidden(&cfg.data.settings) {
+                        let current: std::collections::HashSet<String> =
+                            windows.iter().map(|w| w.id.clone()).collect();
+
+                        // XID 被复用（类名/PID 变了）按新窗口重新触发。
+                        for id in rules::detect_reused(
+                            &windows, &mut rule_seen, &mut rule_hidden, &mut rule_sig,
+                        ) {
+                            crate::vlog!("窗口规则：XID {} 被复用，重新触发", id);
+                        }
+                        // 连续消失 1.5s 的 XID 清掉已处理标记：关闭后重开能再次触发。
+                        for id in rules::prune_vanished(
+                            &mut rule_seen, &mut rule_hidden, &mut rule_sig,
+                            &mut rule_missing, &current, now,
+                            std::time::Duration::from_millis(1500),
+                        ) {
+                            crate::vlog!("窗口规则：XID {} 已消失，清除已处理标记", id);
+                        }
+
+                        // 新 XID 入 pending。
+                        for id in rules::collect_new_ids(&windows, &mut rule_seen) {
+                            rule_pending.push((id, now));
+                        }
+                        // hidden → visible 视为重新出现，再触发一次（最小化恢复）。
+                        for w in &windows {
+                            let prev = rule_hidden.insert(w.id.clone(), w.hidden);
+                            if prev == Some(true) && !w.hidden {
+                                if !rule_pending.iter().any(|(i, _)| i == &w.id) {
+                                    rule_pending.push((w.id.clone(), now));
+                                }
+                            }
+                        }
+                    }
+                    // 到期的 pending：重读实时窗口信息再匹配，标题/类名此时已稳定。
+                    let due: Vec<String> = rule_pending
+                        .iter()
+                        .filter(|(_, t)| now.duration_since(*t) >= std::time::Duration::from_millis(300))
+                        .map(|(id, _)| id.clone())
+                        .collect();
+                    for id in due {
+                        rule_pending.retain(|(i, _)| i != &id);
+                        if let Ok(windows) = x.managed_windows_with_hidden(&cfg.data.settings) {
+                            if let Some(win) = windows.iter().find(|w| w.id == id) {
+                                if rules::should_skip(win) {
+                                    continue;
+                                }
+                                if let Some(rule) = rules::first_match(&cfg.data.settings.window_rules, win) {
+                                    let rule = rule.clone();
+                                    crate::vlog!("窗口规则命中：{} → {}（{}）", win.id, rule.name, rule.pattern);
+                                    if let Err(e) = rules::apply_rule(&x, win, &rule, &cfg.data.settings) {
+                                        eprintln!("窗口规则落位失败 {} {}: {}", win.id, rule.name, e);
+                                    }
+                                } else {
+                                    crate::vlog!("窗口规则未命中：{} title={} class={} pid={}",
+                                                 win.id, win.title, win.class, win.pid);
+                                }
+                            }
+                        }
                     }
                 }
             }
@@ -1947,6 +2196,33 @@ async fn main() -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// 探测脚本若丢缩进会抛 IndentationError 退出 1，被误报成「缺少 python3」。
+    /// 直接执行一次，断言不会走到脚本自身的语法错误分支。
+    #[test]
+    fn py_env_probe_has_valid_indentation() {
+        assert!(PY_ENV_PROBE.contains("try:\n    import PyQt5.QtWidgets\n"));
+        assert!(PY_ENV_PROBE.contains("except ImportError:\n    sys.exit(3)\n"));
+        let py = if std::path::Path::new("/usr/bin/python3").exists() {
+            "/usr/bin/python3"
+        } else {
+            "python3"
+        };
+        let status = std::process::Command::new(py)
+            .arg("-c")
+            .arg(PY_ENV_PROBE)
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status();
+        match status {
+            Ok(s) => assert_ne!(
+                s.code(),
+                Some(1),
+                "探测脚本自身语法错误（缩进丢失），会误报缺少 python3"
+            ),
+            Err(_) => {} // 测试机没有 python3 时跳过运行时校验
+        }
+    }
 
     fn win(id: &str, class: &str, title: &str, hidden: bool) -> model::WindowInfo {
         model::WindowInfo {

@@ -91,6 +91,7 @@ pub enum HotkeyAction {
     OpenWindowManager,  // 打开面板「窗口排列」页
     OpenLayoutManager,  // 打开面板「布局管理」页
     CenterActive,       // 把当前焦点窗口居中浮动，其它窗口不动
+    ApplyRule,          // 把当前焦点窗口按命中的窗口规则落位（无匹配则不动）
 }
 
 /// 动作名 → 动作。抽出来供启动和运行时重载共用。
@@ -99,6 +100,7 @@ fn action_for(name: &str) -> Option<HotkeyAction> {
         "panel_window" => Some(HotkeyAction::OpenWindowManager),
         "panel_layout" => Some(HotkeyAction::OpenLayoutManager),
         "center_active" => Some(HotkeyAction::CenterActive),
+        "apply_rule" => Some(HotkeyAction::ApplyRule),
         _ => {
             if let Some(idx) = name.strip_prefix("snapshot_") {
                 let n: usize = idx.parse().ok()?;
@@ -113,6 +115,8 @@ fn action_for(name: &str) -> Option<HotkeyAction> {
                     "layout_left2_right1" => LayoutKind::Left2Right1,
                     "layout_top2_bottom1" => LayoutKind::Top2Bottom1,
                     "layout_top3_bottom3" => LayoutKind::Top3Bottom3,
+                    "layout_vertical_thirds" => LayoutKind::VerticalThirds,
+                    "layout_horizontal_thirds" => LayoutKind::HorizontalThirds,
                     "layout_center_float" => LayoutKind::CenterFloat,
                     _ => return None,
                 };
@@ -293,6 +297,13 @@ mod tests {
         assert!(validate_binding("Alt+3"));
         assert!(parse_binding("Alt+3").is_some());
         assert_ne!(parse_binding("Alt+3").unwrap().1, parse_binding("Alt+1").unwrap().1);
+    }
+
+    #[test]
+    fn action_for_recognizes_apply_rule() {
+        assert!(matches!(action_for("apply_rule"), Some(HotkeyAction::ApplyRule)));
+        assert!(action_for("apply_rule_alt").is_none());
+        assert!(validate_binding("Alt+4"));
     }
 
     #[test]

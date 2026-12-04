@@ -1,7 +1,7 @@
 //! 布局计算与执行：六种快速布局、实际几何回读纠正、多余窗口收起。
 
 use crate::config::Settings;
-use crate::model::{FrameExtents, LayoutKind, Rect, WindowInfo};
+use crate::model::{FrameExtents, FreeSlot, LayoutKind, Rect, WindowInfo};
 use crate::x11::X11;
 use anyhow::Result;
 use std::thread;
@@ -52,6 +52,7 @@ pub fn slots_for(kind: LayoutKind, area: Rect) -> Vec<Rect> {
     let half_w = w / 2;
     let half_h = h / 2;
     let third_w = w / 3;
+    let third_h = h / 3;
 
     match kind {
         LayoutKind::Quarter => vec![
@@ -107,6 +108,18 @@ pub fn slots_for(kind: LayoutKind, area: Rect) -> Vec<Rect> {
                 Rect::new(x + c0 + c1, y + top_h, c2, bottom_h),
             ]
         }
+        // 竖向三分屏：三列等宽，余数补到第三列。
+        LayoutKind::VerticalThirds => vec![
+            Rect::new(x, y, third_w, h),
+            Rect::new(x + third_w, y, third_w, h),
+            Rect::new(x + 2 * third_w, y, w - 2 * third_w, h),
+        ],
+        // 横向三分屏：三行等高，余数补到第三行。
+        LayoutKind::HorizontalThirds => vec![
+            Rect::new(x, y, w, third_h),
+            Rect::new(x, y + third_h, w, third_h),
+            Rect::new(x, y + 2 * third_h, w, h - 2 * third_h),
+        ],
         LayoutKind::CenterFloat => {
             // 不能用绝对下限 max(400)/max(300)：小屏、竖屏或分屏后的可用区
             // 可能连 400 宽都没有，会把浮动窗口顶出工作区。先按可用区比例，
@@ -160,18 +173,19 @@ fn chain(axis: Axis, count: usize, start: usize) -> SlotTree {
 
 /// 根据实际窗口数构造保留布局特征的槽位树。
 fn build_tree(kind: LayoutKind, count: usize) -> SlotTree {
-    // 四分网格最多 4 格、上3下3 最多 6 格，多余窗口在 apply 里收起。
+    // 四分网格最多 4 格、上3下3 最多 6 格、三分屏最多 3 格，多余窗口在 apply 里收起。
     let cap = match kind {
         LayoutKind::Quarter => 4,
         LayoutKind::Top3Bottom3 => 6,
+        LayoutKind::VerticalThirds | LayoutKind::HorizontalThirds => 3,
         _ => usize::MAX,
     };
     let count = count.min(cap).max(1);
 
     match kind {
         LayoutKind::CenterFloat => SlotTree::Leaf(0),
-        LayoutKind::LeftRight => chain(Axis::X, count, 0),
-        LayoutKind::TopBottom => chain(Axis::Y, count, 0),
+        LayoutKind::LeftRight | LayoutKind::VerticalThirds => chain(Axis::X, count, 0),
+        LayoutKind::TopBottom | LayoutKind::HorizontalThirds => chain(Axis::Y, count, 0),
         LayoutKind::Quarter => match count {
             1 => SlotTree::Leaf(0),
             2 => chain(Axis::X, 2, 0),
@@ -525,24 +539,8 @@ pub fn apply(
     Ok((applied_total, minimized_total))
 }
 
-/// 在单块可用区内执行布局。返回 (成功数, 收起数)。
-///
-/// `focus_id=Some(..)` 时把焦点窗口放到第一个槽位（快捷键的语义）；
-/// `focus_id=None` 时严格保留传入 `windows` 的顺序（面板里用户勾选的卡片序号）。
-fn apply_in_area(
-    x11: &X11,
-    kind: LayoutKind,
-    windows: &[WindowInfo],
-    focus_id: Option<&str>,
-    area: Rect,
-    settings: &Settings,
-) -> Result<(usize, usize)> {
-    if windows.is_empty() {
-        return Ok((0, 0));
-    }
-
-    // 目标窗口：只有快捷键才把焦点窗口提到第一位。
-    // 面板 apply 传 None：用户勾选的卡片序号必须与预览里的 1/2/3/4 一一对应。
+/// 目标窗口顺序：快捷键时焦点窗口优先，面板 apply 时严格保留勾选顺序。
+fn ordered_targets<'a>(windows: &'a [WindowInfo], focus_id: Option<&str>) -> Vec<&'a WindowInfo> {
     let mut targets: Vec<&WindowInfo> = Vec::new();
     if let Some(fid) = focus_id {
         if let Some(w) = windows.iter().find(|w| w.id == fid) {
@@ -554,13 +552,19 @@ fn apply_in_area(
             targets.push(w);
         }
     }
+    targets
+}
 
-    // 网格只由布局形状 + 本次勾选的窗口数决定，绝不受窗口 min/max 影响。
-    // 0.5.26 曾改成「约束自适应」，切分点会被 min/max 夹走：窗口刚打开时
-    // WM_NORMAL_HINTS 还没稳定（浏览器尤其常见），第一次排出来的格线会和
-    // 第二次不一样，用户看到的就是「偶尔某个窗口没严丝合缝，再点一次才好」。
-    // 0.5.50 回到纯几何网格；约束只在下面 fit_slot 里决定单个窗口怎么落格。
-    let slots = grid_slots(kind, area, targets.len());
+/// 把一组窗口按给定槽位落位；预设布局和自由排列共用同一套落位/回读逻辑。
+fn apply_targets(
+    x11: &X11,
+    targets: Vec<&WindowInfo>,
+    slots: Vec<Rect>,
+    settings: &Settings,
+) -> Result<(usize, usize)> {
+    if targets.is_empty() || slots.is_empty() {
+        return Ok((0, 0));
+    }
     let target_count = targets.len().min(slots.len());
     let mut minimized = 0;
 
@@ -575,19 +579,10 @@ fn apply_in_area(
     };
 
     // 先排布要显示的窗口，多余窗口留到最后再收起。
-    // 反过来做的话，一次 5 个收起动画会让 KWin 忙不过来，把紧随其后的几何请求全丢掉。
     let mut applied = 0;
     let mut fitted_rects: Vec<(String, Rect)> = Vec::new();
-    // 从最小化恢复的窗口：刚 map 出来时 _GTK_FRAME_EXTENTS 还在变化，
-    // 回读阶段的 correct_geometry 会用不稳定的边框把它二次补偿到屏幕外。
-    // 这些窗口由 apply_geometry 已正确落位，回读纠正阶段直接跳过。
     let mut restored_ids: std::collections::HashSet<String> = std::collections::HashSet::new();
     for (win, slot) in targets.iter().zip(slots.iter()).take(target_count) {
-        // 最小化的窗口先放回屏幕再摆位。
-        // 关键：restore() 会改变窗口的实际 frame / _GTK_FRAME_EXTENTS，
-        // 最小化时读到的 win.frame 往往是旧值（例如 CSD 窗口的装饰外扩），
-        // 继续用它做边框补偿会让窗口偏到屏幕外（实测 Browser 落到 -16,-10）。
-        // 因此恢复后必须按同一 ID 重新读取窗口信息，用最新几何补偿。
         let live: WindowInfo = if win.hidden {
             if let Err(e) = x11.restore(win) {
                 eprintln!("  [restore] {} 恢复失败: {}", win.id, e);
@@ -597,7 +592,6 @@ fn apply_in_area(
         } else {
             (*win).clone()
         };
-        // 约束也按恢复后的窗口重算：CSD 窗口最小化时的 hint 可能不准。
         let live_limit = SizeLimit::new(
             x11.min_size_of(&live.id).unwrap_or((0, 0)),
             x11.max_size_of(&live.id),
@@ -613,7 +607,6 @@ fn apply_in_area(
         fitted_rects.push((live.id.clone(), goal));
     }
 
-    // 多余窗口收起（已经收着的直接跳过，别重复发请求）
     if settings.minimize_extra_windows && slots.len() > 1 && targets.len() > slots.len() {
         for w in targets.iter().skip(slots.len()) {
             if w.hidden {
@@ -626,9 +619,6 @@ fn apply_in_area(
         }
     }
 
-    // 等待 WM 处理几何变更，再回读纠正位置偏差。
-    // 这里只把窗口拉回 fit_slot 算出的目标，不再"实测下限->水填重排"：
-    // 网格已定死，撑破的窗口就按 min 浮窗，小窗就居中，邻居不让它挪格线。
     thread::sleep(Duration::from_millis(120));
     if let Ok(refreshed) = x11.managed_windows(settings) {
         for (id, goal) in &fitted_rects {
@@ -636,7 +626,6 @@ fn apply_in_area(
                 .iter()
                 .find(|w| normalize_id(&w.id) == normalize_id(id))
             {
-                // 刚从最小化恢复的 CSD 窗口不参与回读纠正，避免二次补偿跑到屏幕外。
                 if !restored_ids.contains(&normalize_id(id)) {
                     let _ = x11.correct_geometry(cur, *goal, settings);
                 }
@@ -652,6 +641,101 @@ fn apply_in_area(
     }
 
     Ok((applied, minimized))
+}
+
+/// 在单块可用区内执行预设布局。返回 (成功数, 收起数)。
+///
+/// `focus_id=Some(..)` 时把焦点窗口放到第一个槽位（快捷键的语义）；
+/// `focus_id=None` 时严格保留传入 `windows` 的顺序（面板里用户勾选的卡片序号）。
+fn apply_in_area(
+    x11: &X11,
+    kind: LayoutKind,
+    windows: &[WindowInfo],
+    focus_id: Option<&str>,
+    area: Rect,
+    settings: &Settings,
+) -> Result<(usize, usize)> {
+    if windows.is_empty() {
+        return Ok((0, 0));
+    }
+    let targets = ordered_targets(windows, focus_id);
+    // 网格只由布局形状 + 本次勾选的窗口数决定，绝不受窗口 min/max 影响。
+    let slots = grid_slots(kind, area, targets.len());
+    apply_targets(x11, targets, slots, settings)
+}
+
+/// 自由排列：每个窗口一个百分比矩形，按窗口中心归属到各自工作区。
+pub fn apply_custom(
+    x11: &X11,
+    windows: &[WindowInfo],
+    custom: &[FreeSlot],
+    areas: &[Rect],
+    settings: &Settings,
+) -> Result<(usize, usize)> {
+    if windows.is_empty() || custom.is_empty() || areas.is_empty() {
+        return Ok((0, 0));
+    }
+
+    let mut groups: Vec<(usize, Vec<&WindowInfo>)> = Vec::new();
+    for w in windows {
+        let idx = w.area_index(areas);
+        if let Some(g) = groups.iter_mut().find(|g| g.0 == idx) {
+            g.1.push(w);
+        } else {
+            groups.push((idx, vec![w]));
+        }
+    }
+
+    let mut applied_total = 0;
+    let mut minimized_total = 0;
+    let pct = |value: f64, total: i32| -> i32 {
+        (total as f64 * value.clamp(0.0, 100.0) / 100.0).round() as i32
+    };
+
+    for (idx, ws) in groups {
+        let area = areas.get(idx).copied().unwrap_or(areas[0]);
+        let mut targets: Vec<&WindowInfo> = Vec::new();
+        let mut slots: Vec<Rect> = Vec::new();
+        for w in ws {
+            if let Some(s) = custom
+                .iter()
+                .find(|s| normalize_id(&s.id) == normalize_id(&w.id))
+            {
+                let x_pct = s.x.clamp(0.0, 100.0);
+                let y_pct = s.y.clamp(0.0, 100.0);
+                let w_pct = s.width.clamp(1.0, 100.0 - x_pct);
+                let h_pct = s.height.clamp(1.0, 100.0 - y_pct);
+                targets.push(w);
+                slots.push(Rect::new(
+                    area.x + pct(x_pct, area.width),
+                    area.y + pct(y_pct, area.height),
+                    pct(w_pct, area.width).max(1),
+                    pct(h_pct, area.height).max(1),
+                ));
+            }
+        }
+        let (a, m) = apply_targets(x11, targets, slots, settings)?;
+        applied_total += a;
+        minimized_total += m;
+    }
+
+    if settings.minimize_extra_windows {
+        let chosen: std::collections::HashSet<&str> =
+            windows.iter().map(|w| w.id.as_str()).collect();
+        if let Ok(all) = x11.managed_windows(settings) {
+            for w in all {
+                if w.hidden || chosen.contains(w.id.as_str()) {
+                    continue;
+                }
+                match x11.minimize(&w) {
+                    Ok(()) => minimized_total += 1,
+                    Err(e) => eprintln!("  [min-extra] {} 收起失败: {}", w.id, e),
+                }
+            }
+        }
+    }
+
+    Ok((applied_total, minimized_total))
 }
 
 pub fn normalize_id(id: &str) -> String {
@@ -708,6 +792,23 @@ mod tests {
             vec![
                 Rect::new(100, 200, 600, 450), Rect::new(700, 200, 600, 450), Rect::new(1300, 200, 600, 450),
                 Rect::new(100, 650, 600, 450), Rect::new(700, 650, 600, 450), Rect::new(1300, 650, 600, 450),
+            ]
+        );
+        // 竖向/横向三分屏：三等分，余数补到最后一格。
+        assert_eq!(
+            grid_slots(LayoutKind::VerticalThirds, a, 3),
+            vec![
+                Rect::new(100, 200, 600, 900),
+                Rect::new(700, 200, 600, 900),
+                Rect::new(1300, 200, 600, 900),
+            ]
+        );
+        assert_eq!(
+            grid_slots(LayoutKind::HorizontalThirds, a, 3),
+            vec![
+                Rect::new(100, 200, 1800, 300),
+                Rect::new(100, 500, 1800, 300),
+                Rect::new(100, 800, 1800, 300),
             ]
         );
     }

@@ -109,7 +109,7 @@ changelog_gz.parent.mkdir(parents=True, exist_ok=True)
 changelog_gz.write_bytes(gzip.compress(
     (ROOT / 'packaging/changelog').read_bytes(), compresslevel=9, mtime=0))
 
-for size in (14, 16, 22, 24, 32, 48):
+for size in (14, 16, 22, 24, 32, 48, 64, 96, 128):
     for theme in ('light', 'dark'):
         cp(ROOT / 'assets/argb' / f'status-{theme}-{size}.png',
            DATA / 'usr/share/icons/hicolor' / f'{size}x{size}' / 'apps'
@@ -118,7 +118,7 @@ for size in (14, 16, 22, 24, 32, 48):
 # deepin V25 默认图标主题是 bloom，且 hicolor 被 excluded-icon-themes 排除。
 # 只装 hicolor 时 dock 拿不到原生尺寸图标，会退去缩放低分辨率图 → 边缘发虚。
 # 因此同一批 PNG 同时装进 bloom 的 apps/<size>/（bloom 用无 x 的目录名）。
-for size in (16, 24, 32, 48, 64, 128):
+for size in (16, 24, 32, 48, 64, 96, 128):
     cp(ROOT / 'assets/app-icons' / f'lithezones-{size}.png',
        DATA / 'usr/share/icons/hicolor' / f'{size}x{size}' / 'apps'
        / 'lithezones.png')

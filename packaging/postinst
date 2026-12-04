@@ -1,9 +1,9 @@
 #!/bin/sh
 set -e
 
-# 0.5.49：安装后主动检查面板运行依赖。管理面板是 Tk 程序，需要 python3
-# 与 python3-tk；部分 deepin 精简镜像不带 python3-tk，所以 control 不再把它列为
-# 硬依赖（否则 dpkg 在依赖阶段直接失败，这段提示根本没机会显示）。
+# 0.5.67：安装后主动检查面板运行依赖。管理面板是整窗 PyQt5 程序，需要 python3
+# 与 python3-pyqt5；部分 deepin 精简镜像不带 python3-pyqt5，所以 control 不再把它
+# 列为硬依赖（否则 dpkg 在依赖阶段直接失败，这段提示根本没机会显示）。
 # 包内 vendor 的 Pillow 是 cp312 ABI，必须用 3.12 的解释器。
 # 缺失时只给出清晰提示（不 exit 非 0，否则 dpkg 会回滚整个安装）。
 _MISSING=""
@@ -18,8 +18,8 @@ else
         3.12) ;;
         *)  _MISSING="$_MISSING python3(需 3.12，当前 $_PYVER)" ;;
     esac
-    if ! python3 -c 'import tkinter' >/dev/null 2>&1; then
-        _MISSING="$_MISSING python3-tk"
+    if ! python3 -c 'import PyQt5.QtWidgets' >/dev/null 2>&1; then
+        _MISSING="$_MISSING python3-pyqt5"
     fi
 fi
 if [ -n "$_MISSING" ]; then
@@ -28,8 +28,8 @@ if [ -n "$_MISSING" ]; then
     echo "  LitheZones 已安装，但缺少面板运行依赖:$_MISSING" >&2
     echo "  托盘和快捷键可用，但「窗口排列 / 管理面板」会打不开。" >&2
     echo "  请在终端执行后重新打开面板：" >&2
-    echo "    sudo apt install wmctrl python3 python3-tk" >&2
-    echo "  （本机实测 deepin V25 已自带 python3-tk；Pillow 扩展为 cp312 ABI）" >&2
+    echo "    sudo apt install wmctrl python3 python3-pyqt5" >&2
+    echo "  （本机实测 deepin V25 已自带 python3-pyqt5；Pillow 扩展为 cp312 ABI）" >&2
     echo "============================================================" >&2
     echo "" >&2
 fi

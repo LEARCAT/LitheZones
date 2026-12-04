@@ -15,21 +15,24 @@ pub struct StatusNotifierItem {
 }
 
 /// 精确像素的图标数据（QImage::Format_ARGB32，little-endian 内存序 B,G,R,A）。
-/// 直接给托盘，绕开 QIcon::fromTheme 的缩放/缓存，保证 2px 纯黑描边清晰锐利。
+/// 直接给托盘，图案与启动器一致：蓝底白色四宫格；各尺寸按 SVG 几何独立重绘，
+/// 不缩放位图，保证小尺寸下边缘清晰。
 macro_rules! argb {
     ($name:literal, $size:literal) => {
         ($size, include_bytes!(concat!("../assets/argb/status-", $name, "-", $size, ".argb")).as_slice())
     };
 }
-// 14px 优先；16px 为主位图：14x14 黑框、2px 中缝、四周各 1px 留白，
-// 与相邻系统图标渲染高度一致；用户实测后回退到 0.5.6 这套几何。
+// 14/16/22/24/32/48/64 各档都由启动器 SVG 几何独立重绘并高倍抗锯齿；
+// 白色实心四宫格在小尺寸下仍完整可辨，主题名也统一为 lithezones。
 static LIGHT_ICONS: &[(i32, &[u8])] = &[
     argb!("light", 14), argb!("light", 16), argb!("light", 22), argb!("light", 24),
-    argb!("light", 32), argb!("light", 48),
+    argb!("light", 32), argb!("light", 48), argb!("light", 64),
+    argb!("light", 96), argb!("light", 128),
 ];
 static DARK_ICONS: &[(i32, &[u8])] = &[
     argb!("dark", 14), argb!("dark", 16), argb!("dark", 22), argb!("dark", 24),
-    argb!("dark", 32), argb!("dark", 48),
+    argb!("dark", 32), argb!("dark", 48), argb!("dark", 64),
+    argb!("dark", 96), argb!("dark", 128),
 ];
 
 #[interface(name = "org.kde.StatusNotifierItem")]
@@ -117,14 +120,9 @@ pub async fn publish(
     dark: bool,
     click_tx: Arc<Mutex<Option<UnboundedSender<i32>>>>,
 ) -> Result<()> {
-    // 按用户要求回到最原始的托盘图标名：0.3.5～0.3.7 使用的 dde-layout-status-*。
-    // 图标图案仍是用户选定的 0.3.7 原图；包内不再附带 status2/status3 等重复名字。
-    let icon_name = if dark {
-        "dde-layout-status-dark"
-    } else {
-        "dde-layout-status-light"
-    }
-    .to_string();
+    // IconPixmap 已提供与启动器同款的蓝白四宫格位图；主题名也统一为 lithezones，
+    // 即使托盘回退到 QIcon::fromTheme 也不会再变回旧黑色线框图标。
+    let icon_name = "lithezones".to_string();
     let item = StatusNotifierItem {
         title: "轻格分窗".to_string(),
         icon_name,

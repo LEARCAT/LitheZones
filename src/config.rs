@@ -1,6 +1,6 @@
 //! 配置读写：JSON 文件，原子写入 + 备份。
 
-use crate::model::Snapshot;
+use crate::model::{Snapshot, WindowRule};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -18,6 +18,10 @@ pub struct Settings {
     // 0.5.65：启动时自动打开管理面板。默认关闭，托盘启动只常驻不弹面板；
     // 用户在面板「功能设置」页打开后才会在程序启动时自动弹出。
     pub auto_open_panel: bool,
+    // 窗口规则：新窗口首次出现时按标题/类名/进程名自动落到指定区域。
+    // 默认关闭，规则列表为空；老配置缺少这两个字段时由 #[serde(default)] 补齐。
+    pub rules_enabled: bool,
+    pub window_rules: Vec<WindowRule>,
 }
 
 impl Default for Settings {
@@ -31,10 +35,13 @@ impl Default for Settings {
         hotkeys.insert("panel_layout".into(), "Alt+2".into());
         // 当前窗口居中浮动，其它窗口保持原位。
         hotkeys.insert("center_active".into(), "Alt+3".into());
+        // 当前窗口按命中的窗口规则复位；无匹配规则时静默不动。
+        hotkeys.insert("apply_rule".into(), "Alt+4".into());
         for name in [
             "layout_quarter", "layout_top_bottom", "layout_left_right",
             "layout_left1_right2", "layout_top1_bottom2", "layout_left2_right1",
-            "layout_top2_bottom1", "layout_top3_bottom3", "layout_center_float",
+            "layout_top2_bottom1", "layout_top3_bottom3", "layout_vertical_thirds",
+            "layout_horizontal_thirds", "layout_center_float",
         ] {
             hotkeys.insert(name.into(), String::new());
         }
@@ -50,6 +57,8 @@ impl Default for Settings {
             theme: "auto".into(),
             hotkeys,
             auto_open_panel: false,
+            rules_enabled: false,
+            window_rules: Vec::new(),
         }
     }
 }

@@ -165,6 +165,8 @@ pub enum LayoutKind {
     Left2Right1,
     Top2Bottom1,
     Top3Bottom3,
+    VerticalThirds,
+    HorizontalThirds,
     CenterFloat,
 }
 
@@ -180,11 +182,13 @@ impl LayoutKind {
             Self::Left2Right1 => "left2_right1",
             Self::Top2Bottom1 => "top2_bottom1",
             Self::Top3Bottom3 => "top3_bottom3",
+            Self::VerticalThirds => "vertical_thirds",
+            Self::HorizontalThirds => "horizontal_thirds",
             Self::CenterFloat => "center_float",
         }
     }
 
-    pub fn all() -> [Self; 9] {
+    pub fn all() -> [Self; 11] {
         [
             Self::Quarter,
             Self::TopBottom,
@@ -194,8 +198,74 @@ impl LayoutKind {
             Self::Left2Right1,
             Self::Top2Bottom1,
             Self::Top3Bottom3,
+            Self::VerticalThirds,
+            Self::HorizontalThirds,
             Self::CenterFloat,
         ]
+    }
+}
+
+/// 窗口规则的匹配字段。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RuleField {
+    /// 窗口标题（_NET_WM_NAME）
+    Title,
+    /// 窗口类（WM_CLASS，如 code / firefox）
+    Class,
+    /// 进程名（/proc/<pid>/comm，读不到时回退 class）
+    Process,
+}
+
+/// 窗口规则的匹配模式。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RuleMode {
+    /// 子串匹配，不区分大小写
+    Fuzzy,
+    /// 全等匹配，不区分大小写
+    Exact,
+}
+
+/// 一条窗口规则：命中后把窗口摆到 `preset`（或 `custom`）指定的区域。
+///
+/// 优先级 = 列表顺序，第一条命中的规则生效。新增字段用 `#[serde(default)]`
+/// 保证老配置文件缺少它们时能平滑升级。
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
+pub struct WindowRule {
+    pub enabled: bool,
+    pub name: String,
+    pub field: RuleField,
+    pub mode: RuleMode,
+    pub pattern: String,
+    /// 预设区域 slug；"custom" 表示用下面的百分比矩形。
+    pub preset: String,
+    /// 自定义区域，百分比 0-100（x, y, width, height）。
+    pub custom: Rect,
+}
+
+/// 自由排列中单个窗口的百分比区域。面板按勾选顺序传来，Rust 按窗口 ID 匹配。
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct FreeSlot {
+    pub id: String,
+    pub x: f64,
+    pub y: f64,
+    pub width: f64,
+    pub height: f64,
+}
+
+impl Default for WindowRule {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            name: String::new(),
+            field: RuleField::Title,
+            mode: RuleMode::Fuzzy,
+            pattern: String::new(),
+            preset: "bottom_right".into(),
+            custom: Rect::new(0, 50, 50, 50),
+        }
     }
 }
 
@@ -218,6 +288,16 @@ mod tests {
             fullscreen: false,
             hidden: false,
         }
+    }
+
+    #[test]
+    fn free_slot_json_fields_match_panel() {
+        let json = r#"[{"id":"0x1","x":0,"y":25,"width":50,"height":75}]"#;
+        let slots: Vec<FreeSlot> = serde_json::from_str(json).unwrap();
+        assert_eq!(slots.len(), 1);
+        assert_eq!(slots[0].id, "0x1");
+        assert_eq!((slots[0].x, slots[0].y, slots[0].width, slots[0].height),
+                   (0.0, 25.0, 50.0, 75.0));
     }
 
     #[test]
