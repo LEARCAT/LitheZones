@@ -30,6 +30,10 @@
 
 ![布局管理](screenshots/layout-manage.png)
 
+**自动布局**（按标题/类名/进程名设规则、优先级拖动、区域画布点选）：
+
+![自动布局](screenshots/auto-layout.png)
+
 **功能设置**（快捷键 Alt+1/2/3/4 改键与恢复默认、自动弹出面板开关）：
 
 ![功能设置](screenshots/function-settings.png)
