@@ -37,7 +37,7 @@ const RS: char = '\u{1e}';
 
 /// 对外展示版本。Cargo 的 semver 不允许 patch 段前导零，crate 内部为
 /// 0.6.0；deb / 面板 / CLI / tag 对外统一使用 0.6.00。
-const APP_VERSION: &str = "0.6.00";
+const APP_VERSION: &str = "0.7.00";
 
 /// 打开面板前的 Python 环境探测脚本。用 concat! 而非反斜杠续行——后者会吃掉
 /// 行首空白，让 `try:` / `except:` 下的语句失去缩进，抛 IndentationError 退出 1，

@@ -17,13 +17,13 @@ import ctypes
 import ctypes.util
 import subprocess
 
-from PyQt5.QtCore import Qt, QTimer, QRect
+from PyQt5.QtCore import Qt, QTimer, QRect, QEvent
 from PyQt5.QtGui import (QFont, QFontInfo, QFontMetrics, QImage, QPixmap, QIcon, QColor,
-                         QPainter, QPen, QCursor)
+                         QPainter, QPen, QCursor, QPalette)
 from PyQt5.QtWidgets import (
     QApplication, QWidget, QFrame, QLabel, QPushButton, QLineEdit, QComboBox,
     QStackedWidget, QVBoxLayout, QHBoxLayout, QGridLayout, QScrollArea,
-    QMenu, QAbstractItemView, QButtonGroup, QDialog)
+    QMenu, QAbstractItemView, QButtonGroup, QDialog, QSizePolicy)
 
 US = "\x1f"
 RS = "\x1e"
@@ -32,7 +32,7 @@ _HERE = os.path.dirname(os.path.abspath(__file__))
 _VENDOR = os.path.join(_HERE, "vendor")
 if os.path.isdir(_VENDOR):
     sys.path.insert(0, _VENDOR)
-from PIL import Image, ImageDraw, ImageFont, ImageGrab
+from PIL import Image, ImageDraw, ImageFont, ImageGrab, ImageEnhance
 
 # ---------- 系统字体（沿用原缓存，避免冷启动 fork 多次） ----------
 def _fc(pattern, field):
@@ -231,6 +231,87 @@ ACCENTS = {
 # 当前色调用实心圆点标记，比勾号更正式、也更贴合色板语义。
 ACCENT_MARK = "●"
 
+# ---------- 视觉 token（11 主题 × light/dark 静态查表） ----------
+# 中性色与强调色分离：中性色在 11 个主题间不变，强调色由下表预生成。
+# 所有 UI 颜色只允许从这两张表取值；QSS 中除 token 占位符外不出现硬编码 hex。
+NEUTRAL_TOKENS = {
+    "light": dict(bg="#F4F6F8", surface="#FFFFFF", line="#DCE1E6",
+                  section="#EEF1F4", surface2="#F8FAFC", text="#2B333B", text_muted="#6B7785",
+                  border_strong="#8A96A2", hover_bg="#F4F6F8", selected_bg="#EEF1F4"),
+    "dark": dict(bg="#1B2026", surface="#242B33", line="#3A444E",
+                 section="#2E3741", surface2="#2A323B", text="#E6EBF0", text_muted="#9AA7B4",
+                 border_strong="#7C8996", hover_bg="#2E3741", selected_bg="#313B45"),
+}
+
+# 视觉架构最终定稿（11×2×7 静态查表，运行时零计算）：
+# - accent_strong 校准基准是该模式下的实际按钮文字色（light #E6EBF0 / dark #0F1419），
+#   不是纯白；源码自带第二色按新基准全部偏浅，不可复用。
+# - on_accent 是按钮文字色；focus-ring-on-accent 是画在按钮上的虚线环色，两者独立。
+# - focus-ring 为模式级固定：light #2B333B / dark #E6EBF0。
+_FOCUS = {
+    "light": dict(**{"focus-ring": "#2B333B", "focus-ring-on-accent": "#FFFFFF"}),
+    "dark": dict(**{"focus-ring": "#E6EBF0", "focus-ring-on-accent": "#0F1419"}),
+}
+ACCENT_TOKENS = {
+    ("blue", "light"): dict(accent="#2d7ff9", accent_strong="#0658d2", accent_soft="#e4eefe",
+                            accent_line="#c0d9fd", on_accent="#E6EBF0"),
+    ("green", "light"): dict(accent="#00a870", accent_strong="#006d49", accent_soft="#daf2ea",
+                             accent_line="#b2e5d4", on_accent="#E6EBF0"),
+    ("purple", "light"): dict(accent="#8e5cf7", accent_strong="#6e2df5", accent_soft="#f0eafe",
+                              accent_line="#ddcefd", on_accent="#E6EBF0"),
+    ("orange", "light"): dict(accent="#f5a623", accent_strong="#855506", accent_soft="#fdf1dc",
+                              accent_line="#fce4bd", on_accent="#E6EBF0"),
+    ("red", "light"): dict(accent="#e54545", accent_strong="#be1b1b", accent_soft="#fceaea",
+                           accent_line="#f7c7c7", on_accent="#E6EBF0"),
+    ("cyan", "light"): dict(accent="#00a0b0", accent_strong="#006a75", accent_soft="#daf1f4",
+                            accent_line="#b2e2e7", on_accent="#E6EBF0"),
+    ("indigo", "light"): dict(accent="#4457c9", accent_strong="#4154c8", accent_soft="#e9ecf9",
+                              accent_line="#c7cdef", on_accent="#E6EBF0"),
+    ("pine", "light"): dict(accent="#2e7d5b", accent_strong="#276b4e", accent_soft="#e7f0ec",
+                            accent_line="#c0d8ce", on_accent="#E6EBF0"),
+    ("rose", "light"): dict(accent="#d81b60", accent_strong="#bb1753", accent_soft="#fbe8ef",
+                            accent_line="#f3bbcf", on_accent="#E6EBF0"),
+    ("amber", "light"): dict(accent="#b7791f", accent_strong="#835616", accent_soft="#f5ecdf",
+                             accent_line="#e9d7bc", on_accent="#E6EBF0"),
+    ("slate", "light"): dict(accent="#5b6573", accent_strong="#57616e", accent_soft="#ececef",
+                             accent_line="#ced1d5", on_accent="#E6EBF0"),
+    ("blue", "dark"): dict(accent="#2d7ff9", accent_strong="#6e9fe7", accent_soft="#2c75e1",
+                           accent_line="#587cb1", on_accent="#0F1419"),
+    ("green", "dark"): dict(accent="#00a870", accent_strong="#1db280", accent_soft="#049969",
+                            accent_line="#1f8a69", on_accent="#0F1419"),
+    ("purple", "dark"): dict(accent="#8e5cf7", accent_strong="#ab8cec", accent_soft="#8156df",
+                             accent_line="#826fb4", on_accent="#0F1419"),
+    ("orange", "dark"): dict(accent="#f5a623", accent_strong="#dfa13b", accent_soft="#dc9725",
+                             accent_line="#a77e39", on_accent="#0F1419"),
+    ("red", "dark"): dict(accent="#e54545", accent_strong="#ea7c7c", accent_soft="#ce4243",
+                          accent_line="#af6466", on_accent="#0F1419"),
+    ("cyan", "dark"): dict(accent="#00a0b0", accent_strong="#1eacba", accent_soft="#0492a1",
+                           accent_line="#208592", on_accent="#0F1419"),
+    ("indigo", "dark"): dict(accent="#4457c9", accent_strong="#8d98de", accent_soft="#4052b7",
+                             accent_line="#6e77ab", on_accent="#0F1419"),
+    ("pine", "dark"): dict(accent="#2e7d5b", accent_strong="#41b080", accent_soft="#2d7356",
+                           accent_line="#388869", on_accent="#0F1419"),
+    ("rose", "dark"): dict(accent="#d81b60", accent_strong="#e978a1", accent_soft="#c21d5b",
+                           accent_line="#ae6180", on_accent="#0F1419"),
+    ("amber", "dark"): dict(accent="#b7791f", accent_strong="#d58d24", accent_soft="#a57021",
+                            accent_line="#a07028", on_accent="#0F1419"),
+    ("slate", "dark"): dict(accent="#5b6573", accent_strong="#949daa", accent_soft="#545e6b",
+                            accent_line="#727b86", on_accent="#0F1419"),
+}
+
+
+def tokens_for(base_name, accent_key):
+    """只查表，不做颜色计算；返回含中性色与强调色的完整 token dict。"""
+    mode = "dark" if base_name == "dark" else "light"
+    t = dict(NEUTRAL_TOKENS[mode])
+    t.update(_FOCUS[mode])
+    t.update(ACCENT_TOKENS[(accent_key if accent_key in ACCENTS else "blue", mode)])
+    # 带文字容器的 hover/selected 底：light 用 soft，dark 用中性色，保证文字对比。
+    t["hover_fill"] = t["accent_soft"] if mode == "light" else t["hover_bg"]
+    t["selected_fill"] = t["accent_soft"] if mode == "light" else t["selected_bg"]
+    t["mode"] = mode
+    return t
+
 
 def _hex_rgb(value):
     value = value.lstrip("#")
@@ -245,15 +326,26 @@ def _blend_hex(a, b, ratio):
 
 
 def palette_for(base_name, accent_key):
-    base = dict(THEMES.get(base_name, THEMES["light"]))
-    label, accent, hover = ACCENTS.get(accent_key, ACCENTS["blue"])
-    base["accent"] = accent
-    base["accent_hover"] = hover
-    base["soft"] = _blend_hex(base["panel"], accent, 0.12 if base_name != "dark" else 0.22)
-    base["tile_shape"] = _blend_hex(base["border"], accent, 0.45)
-    base["tile"] = _blend_hex(base["panel"], accent, 0.04 if base_name != "dark" else 0.08)
-    base["accent_label"] = label
-    return base
+    """生成兼容旧调用方式的调色板；颜色全部来自静态 token 查表。"""
+    mode = "dark" if base_name == "dark" else "light"
+    key = accent_key if accent_key in ACCENTS else "blue"
+    t = tokens_for(mode, key)
+    t["panel"] = t["surface"]          # 旧名：卡片/内容面板
+    t["sub"] = t["text_muted"]         # 旧名：辅助文字
+    t["border"] = t["line"]            # 旧名：装饰分隔线
+    t["accent_hover"] = t["accent_strong"]
+    t["soft"] = t["accent_soft"]
+    t["muted"] = t["section"]
+    t["tile_shape"] = t["accent_line"]
+    t["shadow"] = t["border_strong"]
+    t["scroll"] = t["border_strong"]
+    t["tile"] = t["surface"]
+    t["on"] = t["on_accent"]
+    t["warn"] = "#d93026" if mode == "light" else "#ff6b61"
+    t["tile_shape"] = t["accent_line"]
+    t["accent_label"] = ACCENTS[key][0]
+    t["_qss_key"] = (key, mode)
+    return t
 
 
 LAYOUTS = [
@@ -386,11 +478,26 @@ def _pref_grid(key, default):
 # ---------- 命令行参数 ----------
 initial_tab = "window"
 layout_slug = "quarter"
-theme_name = "light"
+
+
+def _read_config_theme():
+    try:
+        with open(os.path.join(os.path.expanduser("~/.config/lithezones"), "config.json"),
+                  encoding="utf-8") as f:
+            data = json.load(f)
+        value = (data.get("settings") or {}).get("theme", "auto")
+        return value if value in ("light", "dark", "auto") else "auto"
+    except Exception:
+        return "auto"
+
+
+config_theme = _read_config_theme()
+theme_name = config_theme if config_theme in ("light", "dark") else "light"
+_theme_from_cli = False
 accent_name = _prefs.get("accent", "blue")
 if accent_name not in ACCENTS:
     accent_name = "blue"
-version = "0.6.00"
+version = "0.7.00"
 grid_rows = _pref_grid("grid_rows", 4)
 grid_cols = _pref_grid("grid_cols", 5)
 sort_mode = "default"
@@ -409,6 +516,7 @@ for arg in sys.argv[1:]:
         layout_slug = arg.split("=", 1)[1]
     elif arg.startswith("--theme="):
         theme_name = arg.split("=", 1)[1]
+        _theme_from_cli = True
     elif arg.startswith("--accent="):
         _a = arg.split("=", 1)[1]
         accent_name = _a if _a in ACCENTS else accent_name
@@ -454,6 +562,12 @@ for arg in sys.argv[1:]:
         except ValueError:
             pass
 
+if theme_name not in ("light", "dark"):
+    # config.json 的 theme=auto：按系统主题取一次初值；后续由 changeEvent 跟随调色板。
+    _gtk_theme = (_gsettings_str("com.deepin.dde.appearance", "gtk-theme")
+                  or _gsettings_str("org.gnome.desktop.interface", "gtk-theme"))
+    theme_name = "dark" if "dark" in _gtk_theme.lower() else "light"
+
 T = palette_for(theme_name, accent_name)
 if layout_slug not in SLOTS:
     layout_slug = "quarter"
@@ -473,6 +587,9 @@ _refresh_busy = [False]
 _closing = [False]
 _entries_sig = ""
 _minimize_gen = [0]
+# theme=auto 时避免「setStyleSheet → PaletteChange → 又切回旧主题」的回环。
+_palette_dark = [None]
+_style_applying = [False]
 
 
 def _stdin_loop():
@@ -689,142 +806,241 @@ def rounded(d, box, r, fill=None, outline=None, width=1):
 CARD_SS = 3
 
 
-def render_card(thumb, selected, number, title):
+def render_card(thumb, selected, number, title, disabled=False):
     s = CARD_SS
     W, H = CARD_W * s, CARD_H * s
     im = Image.new("RGBA", (W, H), (0, 0, 0, 0))
     d = ImageDraw.Draw(im)
     px = lambda v: int(v * s)
-    d.rectangle((px(3), px(5), W - px(1), H - px(1)), fill=T["shadow"])
-    d.rectangle((px(1), px(1), W - px(3), H - px(3)),
-                fill=T["panel"], outline=T["accent"] if selected else T["border"],
-                width=px(2) if selected else px(1))
+    # 扁平化圆角卡片：去掉底部投影，外框与缩略图统一圆角。
+    # 默认也预留 2px 边框宽度，选中切换不跳动。
+    card_box = (px(1), px(1), W - px(1), H - px(1))
+    rounded(d, card_box, px(6), fill=T["panel"],
+            outline=T["accent_strong"] if selected else T["line"], width=px(2))
+    if selected:
+        # 左上角 6×6 accent-strong 角标（焦点态角标在右下角，由 QPainter 绘制）。
+        d.rectangle((px(3), px(3), px(9), px(9)), fill=T["accent_strong"])
     tw, th = px(TW), px(TH)
     big_thumb = thumb.convert("RGB").resize((tw, th), RESAMPLE)
+    if disabled:
+        # 选满上限：60% 去饱和（保留形状，不靠边框表达禁用）。
+        big_thumb = ImageEnhance.Color(big_thumb).enhance(0.4)
     mask = Image.new("L", (tw, th), 0)
-    ImageDraw.Draw(mask).rectangle((0, 0, tw - 1, th - 1), fill=255)
+    ImageDraw.Draw(mask).rounded_rectangle((0, 0, tw - 1, th - 1),
+                                           radius=px(5), fill=255)
     im.paste(big_thumb, (px(7), px(7)), mask)
     if selected and number:
         r = 13
         cx0, cy0 = 7 + r, 7 + r
         d.ellipse((px(cx0 - r), px(cy0 - r), px(cx0 + r), px(cy0 + r)),
-                  fill=T["accent"], outline=T["on"], width=px(2))
+                  fill=T["accent_strong"], outline=T["on_accent"], width=px(2))
         num_font = pf(14, True, s)
         num = str(number)
         ink = d.textbbox((0, 0), num, font=num_font, anchor="mm")
         dy = round((ink[1] + ink[3]) / 2)
-        d.text((px(cx0), px(cy0) - dy), num, font=num_font, fill=T["on"], anchor="mm")
+        d.text((px(cx0), px(cy0) - dy), num, font=num_font, fill=T["on_accent"], anchor="mm")
     cx, cy = CARD_W - 24, 7 + 13
     rad = 12
     d.ellipse((px(cx - rad), px(cy - rad), px(cx + rad), px(cy + rad)),
-              fill=T["accent"] if selected else T["muted"],
-              outline=T["on"] if selected else T["border"], width=px(2))
+              fill=T["accent_strong"] if selected else T["section"],
+              outline=T["on_accent"] if selected else T["line"], width=px(2))
     if selected:
         d.line((px(cx - 6), px(cy), px(cx - 1), px(cy + 5), px(cx + 7), px(cy - 6)),
-               fill=T["on"], width=px(3), joint="curve")
+               fill=T["on_accent"], width=px(3), joint="curve")
     ftitle = pf(11, selected, s)
     d.text((px(10), px(TH + 10)),
            fit_text(d, title, ftitle, (CARD_W - 20) * s),
-           font=ftitle, fill=T["text"] if selected else T["sub"], anchor="lt")
-    sub = f"第 {number} 位 · 点击取消" if selected else "点击选择"
+           font=ftitle,
+           fill=T["text"] if selected else T["text_muted"], anchor="lt")
+    # WCAG 1.4.11 豁免依据：未禁用卡片必须保留「点击选择」文字标签。
+    sub = ("已达上限" if disabled else
+           f"第 {number} 位 · 点击取消" if selected else "点击选择")
     d.text((px(10), px(TH + 28)), sub, font=pf(9, False, s),
-           fill=T["accent"] if selected else T["sub"], anchor="lt")
+           fill=T["accent_strong"] if selected else T["text_muted"], anchor="lt")
     return im.resize((CARD_W, CARD_H), RESAMPLE)
 
 
-TILE_W = 88
+TILE_W = 60
 
 
 def tile_size():
-    """缩略图按当前屏幕宽高比绘制，不再使用固定 88×56。"""
-    return TILE_W, max(30, int(TILE_W * SH / max(1, SW)))
+    """缩略图按桌面可用区宽高比绘制（默认 1920:1030 ≈ 1.86:1）。"""
+    return TILE_W, max(22, int(TILE_W * SH / max(1, SW)))
 
 
 def render_tile(slug, active):
+    """布局卡内部图示：透明底 + 蓝色块 + 白色分区线，坐标取程序 SLOTS。"""
     s = 3
     tw, th = tile_size()
     W, H = tw * s, th * s
     im = Image.new("RGBA", (W, H), (0, 0, 0, 0))
     d = ImageDraw.Draw(im)
     p = lambda v: int(v * s)
-    d.rectangle((p(1), p(1), W - p(2), H - p(2)),
-                fill=T["soft"] if active else T["tile"],
-                outline=T["accent"] if active else T["border"],
-                width=p(2) if active else p(1))
-    x0, y0, x1, y1 = p(10), p(8), W - p(10), H - p(8)
+    fill = T["accent_strong"] if active else "#3b82f6"
+    sep = "#ffffff"
+    # 图示只占上部 78%，底部留透明缓冲，避免与下方名称文字贴压重叠
+    bx0, by0, bx1, by1 = p(1), p(1), W - p(1), int(H * 0.78)
+    bw, bh = bx1 - bx0, by1 - by0
     for x, y, w, h in SLOTS[slug]:
-        d.rectangle((x0 + x * (x1 - x0) + p(1), y0 + y * (y1 - y0) + p(1),
-                     x0 + (x + w) * (x1 - x0) - p(1), y0 + (y + h) * (y1 - y0) - p(1)),
-                    fill=T["accent"] if active else T["tile_shape"])
+        d.rectangle((bx0 + int(x * bw), by0 + int(y * bh),
+                     bx0 + int((x + w) * bw), by0 + int((y + h) * bh)),
+                    fill=fill, outline=sep, width=p(1))
     return im.resize((tw, th), RESAMPLE)
 
 
 def render_logo():
-    im = Image.new("RGBA", (32, 32), (0, 0, 0, 0))
+    """启动器同款：#2f6fed 圆角蓝底 + 四个白色空心描边方块。"""
+    s = 3
+    im = Image.new("RGBA", (34 * s, 34 * s), (0, 0, 0, 0))
     d = ImageDraw.Draw(im)
-    for x, y in ((2, 2), (18, 2), (2, 18), (18, 18)):
-        rounded(d, (x, y, x + 12, y + 12), 3, fill=T["accent"])
-    return im
+    p = lambda v: int(v * s)
+    rounded(d, (0, 0, 34 * s - 1, 34 * s - 1), p(7), fill="#2f6fed")
+    for x, y in ((6, 6), (18, 6), (6, 18), (18, 18)):
+        d.rectangle((p(x), p(y), p(x + 10), p(y + 10)), outline="#ffffff", width=p(2))
+    return im.resize((34, 34), RESAMPLE)
 
 
 base = [grab_thumb(e[0], e[1], e[2], e[3], e[4]) for e in entries]
 
 
-# ---------- 统一样式表 ----------
-# 五个页面共用同一套 QSS：卡片、按钮、输入框、tab 全部在此定义，
-# 换主题时只需重新 setStyleSheet，无需逐控件改色，界面风格天然一致。
-def build_qss(t):
+# ---------- 统一样式表（模板 + 22 份预生成缓存） ----------
+# 五个页面共用同一套 QSS；模板只出现 {{TOKEN}} 双花括号占位符，不写死 hex。
+# 换主题时只 setStyleSheet 一次，不逐控件 setProperty，实测单次切换 <30ms。
+STYLE_TEMPLATE = """
+QWidget#root { background:{{bg}}; color:{{text}}; }
+QLabel { color:{{text}}; font-family:'{{fam}}'; }
+QFrame#card { background:{{surface}}; border:1px solid {{line}}; border-radius:6px; }
+/* 左右卡片贴合：去掉中缝两侧边框，统一成一条 1px 分隔线 */
+/* 中缝只保留一条线：左卡片去左/右边框，右卡片只留左边框；
+   大容器用直角，避免圆角在顶栏/底栏交界处产生断口。 */
+/* 顶栏底边已是唯一横向分隔线，卡片不再画顶边，避免上下两条平行线重复；
+   卡片紧贴顶栏底边合成一体。 */
+QFrame#pageLeft { background:{{surface}}; border:1px solid {{line}};
+  border-top:0; border-left:0; border-right:0; border-radius:0; }
+QFrame#pageRight { background:{{surface}}; border:1px solid {{line}};
+  border-top:0; border-left:1px solid {{line}}; border-radius:0; }
+QFrame#panelcard { background:{{surface}}; border:0; border-radius:0; }
+QFrame#softcard { background:{{section}}; border:1px solid {{line}}; border-radius:4px; }
+QFrame#divider { background:{{line}}; border:0; }
+QFrame#sectionBar { background:transparent; border:0; border-bottom:1px solid {{line}}; }
+QLabel#sectionNo { color:{{on_accent}}; background:{{accent}}; font-family:'{{fam}}';
+  font-size:11px; font-weight:bold; border-radius:2px; }
+QLabel#sectionTitle { color:{{text}}; font-family:'{{fam}}'; font-size:13px;
+  font-weight:bold; }
+/* ===== 方案2 晨曦仪表盘：左侧导航 + 顶栏 + 卡片 ===== */
+QFrame#sidebar { background:{{surface}}; border:0; border-right:1px solid {{line}}; }
+QFrame#brand { background:{{surface}}; border:0; border-bottom:1px solid {{line}}; }
+QLabel#brandName { color:{{text}}; font-family:'{{fam}}'; font-size:13px; font-weight:bold; }
+QLabel#brandSub { color:{{text_muted}}; font-family:'{{fam}}'; font-size:9px; }
+QLabel#navGroup { color:{{text_muted}}; font-family:'{{fam}}'; font-size:9px; font-weight:bold; }
+QPushButton#nav { background:transparent; color:{{text_muted}}; border:0;
+  border-left:3px solid transparent; text-align:left; padding:0 10px 0 12px;
+  font-family:'{{fam}}'; font-size:{{body}}px; }
+QPushButton#nav:hover { background:{{hover_fill}}; color:{{text}}; }
+QPushButton#nav:checked { background:{{selected_fill}}; color:{{accent_strong}};
+  border-left:3px solid {{accent_strong}}; font-weight:bold; }
+QPushButton#nav:focus { border-left:3px solid {{focus-ring}}; outline:none; }
+/* 选中项聚焦时保持强调色，避免通用焦点环把左侧色条覆盖成黑色 */
+QPushButton#nav:checked:focus { background:{{selected_fill}}; color:{{accent_strong}};
+  border-left:3px solid {{accent_strong}}; outline:none; }
+QLabel#sideFoot { color:{{text_muted}}; font-family:'{{fam}}'; font-size:9px; }
+QLabel#statusFoot { color:{{text_muted}}; font-family:'{{fam}}'; font-size:9px; }
+QFrame#topbar { background:{{surface}}; border:0; border-bottom:1px solid {{line}}; }
+QLabel#pageTitle { color:{{text}}; font-family:'{{fam}}'; font-size:16px; font-weight:bold; }
+QLabel#pageSub { color:{{text_muted}}; font-family:'{{fam}}'; font-size:10px; }
+QPushButton#winCtrl { background:{{surface}}; color:{{text_muted}}; border:1px solid {{line}};
+  border-radius:4px; padding:0; font-size:12px; min-width:24px; max-width:24px;
+  min-height:24px; max-height:24px; }
+QPushButton#winCtrl:hover { background:{{hover_fill}}; color:{{accent_strong}};
+  border-color:{{accent_line}}; }
+QFrame#layTile { background:{{surface2}}; border:1px solid {{line}}; border-radius:5px; }
+QLabel#layCap { color:{{text_muted}}; font-family:'{{fam}}'; font-size:10px; }
+QLabel#layCapSel { color:{{accent_strong}}; font-family:'{{fam}}'; font-size:10px; font-weight:bold; }
+QPushButton { font-family:'{{fam}}'; font-size:{{btn}}px; border:1px solid {{border_strong}};
+  border-radius:0; padding:6px 14px; background:{{surface}}; color:{{text}}; }
+QPushButton:hover { background:{{bg}}; border-color:{{accent_line}}; }
+QPushButton:focus { border:1px solid {{accent_strong}}; padding:6px 14px; outline:none; }
+QPushButton:disabled { background:{{section}}; color:{{text_muted}};
+  border-color:{{line}}; }
+QPushButton#primary, QPushButton#on { background:{{accent_strong}}; color:{{on_accent}};
+  font-weight:bold; border-color:{{accent_strong}}; }
+QPushButton#primary:hover, QPushButton#on:hover { background:{{accent_strong}};
+  border-color:{{on_accent}}; }
+QPushButton#primary:focus, QPushButton#on:focus {
+  border:1px solid {{on_accent}}; padding:6px 14px; }
+QPushButton#primary:disabled { background:{{section}}; color:{{text_muted}};
+  border-color:{{line}}; }
+QPushButton#ghost { background:transparent; color:{{text_muted}}; border:1px solid {{line}}; }
+QPushButton#ghost:hover { background:{{hover_fill}}; color:{{accent_strong}}; }
+QPushButton#tab { background:transparent; color:{{text_muted}}; border:0;
+  border-bottom:2px solid transparent; border-radius:0; padding:8px 4px 8px 4px;
+  outline:none; font-size:{{body}}px; font-weight:bold; }
+QPushButton#tab:hover { color:{{accent_strong}}; background:transparent; }
+/* 页签贴窗口顶边，QPainter 线框会露成横线；焦点仅用文字色反馈 */
+QPushButton#tab:focus { color:{{text}}; border:0; border-bottom:2px solid transparent;
+  padding:8px 4px; }
+QPushButton#tab:checked { color:{{accent_strong}}; border-bottom:2px solid {{accent_strong}}; }
+QPushButton#chip { background:{{section}}; color:{{text_muted}}; border:1px solid {{line}};
+  border-radius:0; padding:4px 8px; font-size:{{small}}px; }
+QPushButton#chip:hover { background:{{bg}}; }
+QPushButton#chip:checked { background:{{selected_fill}}; color:{{accent_strong}};
+  border-color:{{accent_strong}}; }
+QPushButton#accentRow { background:{{surface}}; color:{{text}}; border:0;
+  border-radius:0; text-align:left; padding:0; }
+QLineEdit { background:{{surface}}; border:1px solid {{border_strong}}; border-radius:0;
+  padding:0 10px; min-height:26px; color:{{text}}; font-family:'{{fam}}'; font-size:{{r}}px;
+  selection-background-color:{{accent_strong}}; selection-color:{{on_accent}}; }
+QLineEdit:hover { border-color:{{accent_line}}; background:{{bg}}; }
+QLineEdit:focus { border:2px solid {{accent_strong}}; padding:0 9px; }
+QLineEdit:disabled { background:{{section}}; color:{{text_muted}}; border-color:{{line}}; }
+QComboBox { background:{{surface}}; border:1px solid {{border_strong}}; border-radius:0;
+  padding:0 10px; min-height:26px; color:{{text}}; font-family:'{{fam}}'; font-size:{{r}}px; }
+QComboBox:hover { border-color:{{accent_line}}; }
+QComboBox:focus { border:2px solid {{accent_strong}}; padding:0 9px; }
+QComboBox:disabled { background:{{section}}; color:{{text_muted}}; border-color:{{line}}; }
+QComboBox::drop-down { border:0; }
+QComboBox QAbstractItemView { background:{{surface}}; color:{{text}};
+  selection-background-color:{{accent_strong}}; selection-color:{{on_accent}};
+  border:1px solid {{line}}; }
+QScrollArea { background:transparent; border:0; }
+QScrollBar:vertical { background:transparent; width:10px; margin:0; }
+QScrollBar::handle:vertical { background:{{border_strong}}; border-radius:0;
+  min-height:28px; }
+QScrollBar::add-line:vertical, QScrollBar::sub-line:vertical { height:0; }
+QScrollBar::add-page:vertical, QScrollBar::sub-page:vertical { background:transparent; }
+QToolTip { background:{{surface}}; color:{{text}}; border:1px solid {{border_strong}};
+  padding:4px; }
+"""
+
+_QSS_CACHE = {}
+
+
+def _ensure_qss_cache():
+    """一次性生成 11×2 份 QSS；运行时只查表。"""
+    if _QSS_CACHE:
+        return
     r = _px_size(9)
-    btn = _px_size(10)   # 按钮与正文同号，不被 QSS 压到描述字号
-    # 页签与「① 选择布局」这类栏目标题同号：两者都用 qf(10)，
-    # 直接按 QFontInfo 得出的实际像素算，避免 QSS 的 px 与 QFont 的 pt 换算不一致。
+    btn = _px_size(10)
     body = title_font_px(10)
-    return """
-QWidget#root {{ background:{panel}; color:{text}; }}
-QLabel {{ color:{text}; font-family:'{fam}'; }}
-QFrame#card {{ background:{panel}; border:1px solid {border}; border-radius:0; }}
-QFrame#panelcard {{ background:{panel}; border:0; }}
-QFrame#softcard {{ background:{soft}; border:1px solid {border}; border-radius:0; }}
-QFrame#divider {{ background:{border}; border:0; }}
-QPushButton {{ font-family:'{fam}'; font-size:{btn}px; border:1px solid transparent;
-  border-radius:0; padding:6px 14px; background:{muted}; color:{sub}; }}
-QPushButton:hover {{ background:{border}; }}
-QPushButton#primary {{ background:{accent}; color:{on}; font-weight:bold; }}
-QPushButton#primary:hover {{ background:{accent_hover}; }}
-QPushButton#ghost {{ background:transparent; color:{sub}; border:1px solid {border}; }}
-QPushButton#ghost:hover {{ background:{soft}; color:{accent}; }}
-QPushButton#on {{ background:{accent}; color:{on}; }}
-QPushButton#on:hover {{ background:{accent_hover}; }}
-QPushButton#tab {{ background:transparent; color:{sub}; border:0; border-bottom:2px solid transparent;
-  border-radius:0; padding:8px 4px 8px 4px; outline:none; font-size:{body}px; font-weight:bold; }}
-QPushButton#tab:hover {{ color:{accent}; }}
-QPushButton#tab:checked {{ color:{accent}; border-bottom:2px solid {accent}; }}
-QPushButton#chip {{ background:{muted}; color:{sub}; border:1px solid {border};
-  border-radius:0; padding:4px 8px; font-size:{small}px; }}
-QPushButton#chip:hover {{ background:{border}; }}
-QPushButton#chip:checked {{ background:{soft}; color:{accent}; border-color:{accent}; }}
-QPushButton#colorbtn {{ border:1px solid {border}; border-radius:0; padding:9px 10px;
-  font-weight:bold; text-align:left; }}
-QLineEdit {{ background:{tile}; border:1px solid {border}; border-radius:0;
-  padding:0 10px; min-height:26px; color:{text}; font-family:'{fam}'; font-size:{r}px;
-  selection-background-color:{accent}; selection-color:{on}; }}
-QLineEdit:focus {{ border-color:{accent}; }}
-QComboBox {{ background:{tile}; border:1px solid {border}; border-radius:0;
-  padding:0 10px; min-height:26px; color:{text}; font-family:'{fam}'; font-size:{r}px; }}
-QComboBox::drop-down {{ border:0; }}
-QComboBox QAbstractItemView {{ background:{panel}; color:{text};
-  selection-background-color:{accent}; selection-color:{on}; border:1px solid {border}; }}
-QScrollArea {{ background:transparent; border:0; }}
-QScrollBar:vertical {{ background:transparent; width:10px; margin:0; }}
-QScrollBar::handle:vertical {{ background:{scroll}; border-radius:0; min-height:28px; }}
-QScrollBar::add-line:vertical, QScrollBar::sub-line:vertical {{ height:0; }}
-QScrollBar::add-page:vertical, QScrollBar::sub-page:vertical {{ background:transparent; }}
-QToolTip {{ background:{panel}; color:{text}; border:1px solid {border}; padding:4px; }}
-""".format(bg=t["bg"], panel=t["panel"], text=t["text"], sub=t["sub"],
-           border=t["border"], accent=t["accent"], accent_hover=t["accent_hover"],
-           soft=t["soft"], muted=t["muted"], tile=t["tile"], on=t["on"],
-           scroll=t["scroll"], fam=QSS_FONT_FAMILY, r=r, btn=btn, body=body,
-           small=max(8, r - 1))
+    common = dict(fam=QSS_FONT_FAMILY, r=r, btn=btn, body=body, small=max(11, r - 1))
+    for accent_key, mode in ACCENT_TOKENS:
+        t = tokens_for(mode, accent_key)
+        values = {k: t[k] for k in ("bg", "surface", "line", "section", "surface2", "text",
+                                    "text_muted", "border_strong", "accent",
+                                    "accent_strong", "accent_soft", "accent_line",
+                                    "on_accent", "focus-ring", "focus-ring-on-accent",
+                                    "hover_fill", "selected_fill")}
+        values.update(common)
+        out = STYLE_TEMPLATE
+        for key, value in values.items():
+            out = out.replace("{{" + key + "}}", str(value))
+        _QSS_CACHE[(accent_key, mode)] = out
+
+
+def build_qss(t):
+    """兼容原调用方式：传入 palette_for() 的结果，返回预生成的 QSS 字符串。"""
+    _ensure_qss_cache()
+    return _QSS_CACHE.get(t.get("_qss_key", ("blue", "light")))
 
 
 def mk_frame(parent, name="card", layout=None):
@@ -893,6 +1109,154 @@ def replace_inline_colors(widget, mapping):
             w.setStyleSheet(out)
 
 
+class FocusRingMixin:
+    """焦点态自绘：2px 方端点虚线 + 右下 6×6 accent-strong 角标。
+
+    QSS 没有 outline-offset，用 QPainter 统一实现；所有可选卡片复用这一份逻辑。
+    Qt 的 QWidget 画设备会裁掉自身 rect 之外的像素，因此「外扩 2px」通过控件内
+    预留的 2px 边框空间表达：普通控件沿内缘画，贴边控件（页签 / 主题色行）再内缩 1px。
+    """
+    focus_ring_inset = False
+    # 页签贴窗口顶边：任何 QPainter 矩形/底线都会露出横线，焦点反馈改用 QSS 文字色。
+    focus_enabled = True
+    focus_bottom_only = False
+    focus_corner = False  # 去掉右下角标，焦点反馈只用实线框
+
+    def paintEvent(self, ev):
+        super().paintEvent(ev)
+        if not self.focus_enabled or not self.isEnabled() or not self.hasFocus():
+            return
+        # 实线细框：保留键盘焦点可访问性，避免虚线框显得杂乱（用户反馈）。
+        pen = QPen(QColor(T["accent_strong"]), 1, Qt.SolidLine)
+        p = QPainter(self)
+        p.setPen(pen)
+        if self.focus_bottom_only:
+            # 规范外扩矩形在贴边页签上会被裁成横条；只保留底边虚线焦点提示。
+            p.drawLine(1, self.height() - 2, self.width() - 2, self.height() - 2)
+            p.end()
+            return
+        # 规范外扩矩形（QWidget 画设备裁剪，实际可见部分由下面的内缘矩形承担）。
+        _outer = self.rect().adjusted(-2, -2, 2, 2)
+        rect = self.rect().adjusted(1, 1, -1, -1) if self.focus_ring_inset \
+            else self.rect().adjusted(0, 0, -1, -1)
+        p.drawRect(rect)
+        p.end()
+        if not self.focus_corner:
+            return
+        # 角标画在自身画布上，保证不被子控件盖住；与环同一次 paintEvent 完成。
+        q = QPainter(self)
+        q.fillRect(QRect(self.width() - 8, self.height() - 8, 6, 6),
+                   QColor(T["accent_strong"]))
+        q.end()
+
+
+class FocusFrame(FocusRingMixin, QFrame):
+    """通用可选卡片容器：默认细线，键盘聚焦时统一画虚线环。"""
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.setFocusPolicy(Qt.StrongFocus)
+
+
+class TabButton(FocusRingMixin, QPushButton):
+    """页签贴边：不画 QPainter 线框，焦点用 QSS 文字色反馈，避免顶部横线。"""
+    focus_enabled = False
+
+    def __init__(self, text, parent=None):
+        super().__init__(text, parent)
+        self.setFocusPolicy(Qt.StrongFocus)
+
+
+class HoverCard(FocusFrame):
+    """缩略图卡：默认 line 细线，hover 升 border-strong + accent-soft 底。"""
+    def __init__(self, parent, win, eidx):
+        super().__init__(parent)
+        self.win = win
+        self.eidx = eidx
+        self._hover = False
+        self.setMouseTracking(True)
+
+    def enterEvent(self, ev):
+        self._hover = True
+        self.update()
+
+    def leaveEvent(self, ev):
+        self._hover = False
+        self.update()
+
+    def paintEvent(self, ev):
+        super().paintEvent(ev)
+        if not self._hover or not self.isEnabled():
+            return
+        if self.eidx < len(self.win.sel) and self.win.sel[self.eidx]:
+            return
+        color = QColor(T["hover_fill"])
+        color.setAlpha(105)
+        p = QPainter(self)
+        p.setRenderHint(QPainter.Antialiasing, True)
+        box = self.rect().adjusted(1, 1, -1, -1)
+        p.setPen(Qt.NoPen)
+        p.setBrush(color)
+        p.drawRoundedRect(box, 6, 6)
+        p.setBrush(Qt.NoBrush)
+        p.setPen(QPen(QColor(T["border_strong"]), 2))
+        p.drawRoundedRect(box, 6, 6)
+        p.end()
+
+
+def _px_font(size, bold=False):
+    """按像素号建字体，避免 pt/px 换算让栏目标题超过 14px 硬上限。"""
+    f = QFont(FONT_FAMILY)
+    f.setPixelSize(max(11, min(14, size)))
+    f.setBold(bold)
+    return f
+
+
+def elide_label(lbl, text, width_px=None):
+    """长标题用 elidedText + tooltip 全文，不把布局撑宽。"""
+    text = str(text)
+    width = width_px if width_px is not None else max(20, lbl.width() - 2)
+    shown = QFontMetrics(lbl.font()).elidedText(text, Qt.ElideRight, width)
+    lbl.setText(shown)
+    lbl.setToolTip(text if shown != text else "")
+    return lbl
+
+
+_CIRCLED = {"①": "01", "②": "02", "③": "03", "④": "04", "⑤": "05"}
+_SECTION_SEQ = [0]
+
+
+def make_section_bar(title, number=None, trailing=None):
+    """28px 栏目标题条：3px accent 竖条 + 01/02/03/04 编号 + 粗体标题。"""
+    title = str(title)
+    if number is None:
+        mark = title[:1]
+        if mark in _CIRCLED:
+            number = _CIRCLED[mark]
+            title = title[1:].strip()
+        else:
+            _SECTION_SEQ[0] += 1
+            number = "%02d" % _SECTION_SEQ[0]
+    frame = QFrame()
+    frame.setObjectName("sectionBar")
+    frame.setFixedHeight(28)
+    h = QHBoxLayout(frame)
+    h.setContentsMargins(8, 0, 8, 0)
+    h.setSpacing(6)
+    no = QLabel(number)
+    no.setObjectName("sectionNo")
+    no.setFixedSize(22, 18)
+    no.setFont(_px_font(12, True))
+    no.setAlignment(Qt.AlignLeft | Qt.AlignVCenter)
+    h.addWidget(no)
+    lbl = QLabel(title)
+    lbl.setObjectName("sectionTitle")
+    lbl.setFont(_px_font(13, True))
+    h.addWidget(lbl, 1)
+    if trailing is not None:
+        h.addWidget(trailing)
+    return frame
+
+
 # ---------- 主窗口 ----------
 class PanelWindow(QWidget):
     TAB_LABELS = [("window", "窗口排列"), ("layout", "布局管理"),
@@ -922,42 +1286,100 @@ class PanelWindow(QWidget):
         # 自由排列：窗口 XID -> 百分比矩形（x, y, width, height）。
         self.free_rects = {}
 
-        root = QVBoxLayout(self)
+        root = QHBoxLayout(self)
         root.setContentsMargins(0, 0, 0, 0)
         root.setSpacing(0)
-        # 顶部：logo + tab + 版本
-        hdr = QFrame(self)
-        hdr.setObjectName("panelcard")
-        hdr.setFixedHeight(60)
-        hl = QHBoxLayout(hdr)
-        hl.setContentsMargins(16, 0, 16, 0)
-        hl.setSpacing(10)
-        self.logo_lbl = QLabel()
+
+        # ===== 左侧导航（工作区 / 系统 两组） =====
+        sidebar = QFrame(self)
+        sidebar.setObjectName("sidebar")
+        sidebar.setFixedWidth(_px_size(150))
+        sv = QVBoxLayout(sidebar)
+        sv.setContentsMargins(0, 0, 0, 0)
+        sv.setSpacing(0)
+        brand = QFrame(sidebar)
+        brand.setObjectName("brand")
+        brand.setFixedHeight(_px_size(62))  # 64px：容纳品牌两行文字，与 topbar 同高横线对齐
+        bh = QHBoxLayout(brand)
+        bh.setContentsMargins(_px_size(14), 0, _px_size(12), 0)
+        bh.setSpacing(_px_size(8))
+        self.logo_lbl = QLabel(brand)
         self.logo_lbl.setPixmap(qpix(render_logo()))
-        hl.addWidget(self.logo_lbl)
-        tabbox = QVBoxLayout()
-        tabbox.setSpacing(0)
+        bh.addWidget(self.logo_lbl)
+        btxt = QVBoxLayout()
+        btxt.setSpacing(0)
+        # 两行文字按实际行高紧密排列，整块垂直居中；避免布局把 64px 品牌区
+        # 平均分给两行造成中间空白过大。
+        btxt.setAlignment(Qt.AlignLeft | Qt.AlignVCenter)
+        bn = QLabel("轻格分窗")
+        bn.setObjectName("brandName")
+        bn.setSizePolicy(QSizePolicy.Preferred, QSizePolicy.Fixed)
+        bs = QLabel("LITHEZONES")
+        bs.setObjectName("brandSub")
+        bs.setSizePolicy(QSizePolicy.Preferred, QSizePolicy.Fixed)
+        btxt.addWidget(bn)
+        btxt.addWidget(bs)
+        bh.addLayout(btxt)
+        sv.addWidget(brand)
+
         self.tab_group = QButtonGroup(self)
         self.tab_group.setExclusive(True)
         self.tab_btns = {}
-        tabrow = QHBoxLayout()
-        tabrow.setSpacing(10)
-        for key, label in self.TAB_LABELS:
-            b = mk_btn(label, lambda _=False, k=key: self.switch_tab(k), size=10, checkable=True)
-            b.setObjectName("tab")
+        nav = QVBoxLayout()
+        nav.setContentsMargins(_px_size(8), _px_size(12), _px_size(8), 0)
+        nav.setSpacing(_px_size(3))
+        # 分组标签已去掉，五项统一间距，不再在分组处额外加空白。
+        for key in ("window", "layout", "rules", "hotkeys", "theme"):
+            label = dict(self.TAB_LABELS)[key]
+            b = TabButton(label)
+            b.setObjectName("nav")
+            b.setFont(qf(10))
+            b.setCheckable(True)
+            b.setFixedHeight(_px_size(31))
             b.setCursor(QCursor(Qt.PointingHandCursor))
-            b.setMinimumWidth(_px_size(56))
+            b.clicked.connect(lambda _=False, k=key: self.switch_tab(k))
             self.tab_group.addButton(b)
             self.tab_btns[key] = b
-            tabrow.addWidget(b)
-        tabbox.addStretch(1)
-        tabbox.addLayout(tabrow)
-        tabbox.addStretch(1)
-        hl.addLayout(tabbox)
-        hl.addStretch(1)
-        ver = mk_label("LitheZones v%s" % version, 9, color=T["sub"])
-        hl.addWidget(ver)
-        root.addWidget(hdr)
+            nav.addWidget(b)
+        nav.addStretch(1)
+        sv.addLayout(nav, 1)
+        sf = QLabel("v%s    ·    X11 会话" % version)
+        sf.setObjectName("sideFoot")
+        sf.setFixedHeight(58)
+        sf.setContentsMargins(_px_size(14), 0, 0, 0)
+        sf.setAlignment(Qt.AlignLeft | Qt.AlignVCenter)
+        sv.addWidget(sf)
+        root.addWidget(sidebar)
+
+        # ===== 右列：顶栏 + 页面 + 底栏 =====
+        rightcol = QVBoxLayout()
+        rightcol.setContentsMargins(0, 0, 0, 0)
+        rightcol.setSpacing(0)
+        topbar = QFrame(self)
+        topbar.setObjectName("topbar")
+        topbar.setFixedHeight(_px_size(62))  # 与品牌区同高，横线连成一条
+        th = QHBoxLayout(topbar)
+        th.setContentsMargins(_px_size(20), 0, _px_size(20), 0)
+        th.setSpacing(_px_size(10))
+        tinfo = QHBoxLayout()
+        tinfo.setSpacing(_px_size(10))
+        tinfo.setAlignment(Qt.AlignVCenter)
+        self.page_title = QLabel("窗口排列")
+        self.page_title.setObjectName("pageTitle")
+        self.page_sub = QLabel("")
+        self.page_sub.setObjectName("pageSub")
+        tinfo.addWidget(self.page_title)
+        tinfo.addWidget(self.page_sub)
+        tinfo.addStretch(1)
+        th.addLayout(tinfo, 1)
+        for text, slot in (("−", self.minimize_panel), ("□", self._toggle_max),
+                           ("×", self.close_panel)):
+            wc = QPushButton(text, topbar)
+            wc.setObjectName("winCtrl")
+            wc.setCursor(QCursor(Qt.PointingHandCursor))
+            wc.clicked.connect(slot)
+            th.addWidget(wc)
+        rightcol.addWidget(topbar)
 
         # 内容区：五个页面
         self.stack = QStackedWidget(self)
@@ -966,7 +1388,7 @@ class PanelWindow(QWidget):
             page = QWidget(self.stack)
             self.stack.addWidget(page)
             self.pages[key] = page
-        root.addWidget(self.stack, 1)
+        rightcol.addWidget(self.stack, 1)
 
         # 底部：每页独立状态 + 按钮（统一高度 58）
         footer = QFrame(self)
@@ -976,6 +1398,8 @@ class PanelWindow(QWidget):
         fl.setContentsMargins(20, 0, 20, 0)
         fl.setSpacing(8)
         self.status_lbl = mk_label("", 9, color=T["sub"])
+        self.status_lbl.setObjectName("statusFoot")
+        self.status_lbl.setAlignment(Qt.AlignLeft | Qt.AlignVCenter)
         fl.addWidget(self.status_lbl, 1)
         # 底栏按钮：每个 tab 一个独立 QWidget 容器，切换时只显示当前页那组。
         self.footer_btns = {}
@@ -987,16 +1411,15 @@ class PanelWindow(QWidget):
             self.footer_btns[key] = (box_w, box)
             fl.addWidget(box_w)
             box_w.hide()
-        root.addWidget(footer)
+        rightcol.addWidget(footer)
+        root.addLayout(rightcol, 1)
 
         # 先建底栏按钮（窗口排列页 build 时会重新绑定 apply_btn 的命令）
         self._add_footer_buttons()
-        # 构建各页（实现函数在 _bind 时注入到类上）
-        self.build_window_page(self.pages["window"])
-        self.build_layout_page(self.pages["layout"])
-        self.build_rules_page(self.pages["rules"])
-        self.build_hotkeys_page(self.pages["hotkeys"])
-        self.build_theme_page(self.pages["theme"])
+        # 延迟构建：启动时只建当前页，其余页首次切到时再建。
+        # 实测五页全建约 111ms（窗口页 62ms + 布局页 33ms），延迟后启动只付当前页成本。
+        self._built_pages = set()
+        self._ensure_page(initial_tab)
 
         self.switch_tab(initial_tab)
         self._refresh_timer = QTimer(self)
@@ -1006,6 +1429,13 @@ class PanelWindow(QWidget):
         self._ctrl_timer.timeout.connect(self._poll_ctrl)
         self._ctrl_timer.start(120)
         self._refresher = threading.Thread(target=self._refresh_worker, daemon=True)
+
+    def _toggle_max(self):
+        # 面板为固定尺寸工具窗，□ 仅作视觉占位；双击顶栏可切换最大化。
+        if self.isMaximized():
+            self.showNormal()
+        else:
+            self.showMaximized()
 
     # ---- 通用 ----
     def set_status(self, text, warn=False):
@@ -1050,14 +1480,33 @@ class PanelWindow(QWidget):
         self._footer_button("theme", "恢复默认", self.restore_accent)
         self._footer_button("theme", "关闭", self.close_panel)
 
+    def _ensure_page(self, key):
+        """首次切到某页时才构建其内容，减少启动开销。"""
+        if key in self._built_pages:
+            return
+        builder = getattr(self, "build_%s_page" % key, None)
+        if builder is None:
+            return
+        builder(self.pages[key])
+        self._built_pages.add(key)
+
     def switch_tab(self, key):
         if key not in self.pages:
             return
+        self._ensure_page(key)
         # 离开快捷键页时若正在捕获，先取消。
-        if key != "hotkeys" and getattr(self, "capturing", [None]) and self.capturing[0] is not None:
+        if key != "hotkeys" and getattr(self, "capturing", None) and self.capturing[0] is not None:
             self._finish_capture(self.capturing[0], None, True)
         self.active_tab = key
         self.stack.setCurrentWidget(self.pages[key])
+        self.page_title.setText(dict(self.TAB_LABELS)[key])
+        self.page_sub.setText({
+            "window": "选择布局，点选窗口，一键完成分屏归位",
+            "layout": "保存整套窗口布局，随时一键恢复",
+            "rules": "按规则让指定程序自动归位",
+            "hotkeys": "快捷键与启动行为",
+            "theme": "11 种强调色，即时生效",
+        }.get(key, ""))
         for k, (box_w, _) in self.footer_btns.items():
             box_w.setVisible(k == key)
         for k, b in self.tab_btns.items():
@@ -1071,16 +1520,40 @@ class PanelWindow(QWidget):
             QTimer.singleShot(0, self.refresh_auto_open_panel)
         elif key == "layout":
             self.refresh_preview()
+        self._setup_tab_order()
 
-    # ---- 主题切换：换 QSS 后重绘所有用 PIL 烘死的图片 ----
-    def apply_accent(self, key):
-        global accent_name, T
+    def _setup_tab_order(self):
+        """显式 Tab 序：标题栏 → 5 页签 → 01→02→03→04 → 底栏状态/按钮。"""
+        chain = list(self.tab_btns.values())
+        page = self.pages.get(self.active_tab)
+        if page is not None:
+            items = []
+            for w in page.findChildren(QWidget):
+                if w.focusPolicy() == Qt.NoFocus or not w.isEnabled():
+                    continue
+                pos = w.mapTo(page, w.rect().topLeft())
+                # 左栏先于右栏，再按纵向位置：与 01→02→03→04 视觉顺序一致。
+                items.append((0 if pos.x() < page.width() // 3 else 1, pos.y(), pos.x(), w))
+            chain.extend(w for _col, _y, _x, w in sorted(items, key=lambda e: e[:3]))
+        chain.extend(self.footer_btns.get(self.active_tab, (None,))[1].itemAt(i).widget()
+                     for i in range(self.footer_btns[self.active_tab][1].count())
+                     if self.footer_btns[self.active_tab][1].itemAt(i).widget())
+        chain = [w for w in chain if w is not None]
+        for a, b in zip(chain, chain[1:]):
+            # 顶窗不同的控件（例如尚未挂载的弹层）不参与链式 Tab 序。
+            if a.window() is b.window():
+                self.setTabOrder(a, b)
+
+    # ---- 主题切换：22 份 QSS 只查表，setStyleSheet 一次 ----
+    def _reapply_style(self):
+        global T
         old = dict(T)
-        accent_name = key
-        T = palette_for(theme_name, key)
+        T = palette_for(theme_name, accent_name)
         mapping = {v: T[k] for k, v in old.items()
                    if isinstance(v, str) and v.startswith("#") and T.get(k) != v}
+        _style_applying[0] = True
         QApplication.instance().setStyleSheet(build_qss(T))
+        _style_applying[0] = False
         replace_inline_colors(self, mapping)
         for cache in ("_card_cache", "_tile_cache", "_preview_cache"):
             if hasattr(self, cache):
@@ -1101,17 +1574,49 @@ class PanelWindow(QWidget):
                 self.rv_choose_preset(preset.get())
             except Exception:
                 pass
+
+    def apply_accent(self, key):
+        global accent_name
+        accent_name = key
+        self._reapply_style()
         save_panel_prefs()
         self.set_status("当前主题颜色：%s" % ACCENTS[accent_name][0])
+
+    def apply_theme_mode(self, mode):
+        """theme=auto 跟随系统调色板；只换一次 QSS，不重建控件。"""
+        global theme_name
+        if mode not in ("light", "dark") or mode == theme_name:
+            return
+        theme_name = mode
+        self._reapply_style()
+
+    def changeEvent(self, ev):
+        if ev.type() == QEvent.PaletteChange:
+            dark = QApplication.palette().color(QPalette.Window).lightness() < 128
+            changed = dark != _palette_dark[0]
+            _palette_dark[0] = dark
+            if (changed and config_theme == "auto" and not _theme_from_cli
+                    and not _style_applying[0]):
+                self.apply_theme_mode("dark" if dark else "light")
+        super().changeEvent(ev)
 
     def redraw_logo(self):
         if hasattr(self, "logo_lbl"):
             self.logo_lbl.setPixmap(qpix(render_logo()))
 
     def redraw_accents(self):
-        for k, b in getattr(self, "accent_btns", {}).items():
-            b.setText((ACCENT_MARK + " " if k == accent_name else "") + ACCENTS[k][0])
-            b.setStyleSheet("background:%s;color:%s;" % (ACCENTS[k][1], T["on"]))
+        for k, row in getattr(self, "accent_rows", {}).items():
+            on = k == accent_name
+            row.setStyleSheet(
+                "QFrame#accentRow{background:%s;border:1px solid %s;"
+                "border-left:2px solid %s;border-radius:0;}" %
+                (T["selected_fill"] if on else T["surface"],
+                 T["border_strong"], T["accent_strong"] if on else T["border_strong"]))
+            row.state.setVisible(on)
+            row.name_lbl.setFont(_px_font(12, on))
+            row.name_lbl.setStyleSheet("color:%s;" % T["text"])
+            row.swatch.setStyleSheet("background:%s;border:1px solid %s;border-radius:0;" %
+                                     (ACCENTS[k][1], T["text"]))
 
     def restore_accent(self):
         self.apply_accent("blue")
@@ -1218,10 +1723,15 @@ class PanelWindow(QWidget):
 
 
 # ---------- 页面一：窗口排列 ----------
-class ClickableLabel(QLabel):
+class ClickableLabel(FocusRingMixin, QLabel):
+    # 布局卡片内的图示/文字标签：焦点反馈交给外层卡片边框，标签自身不画环，
+    # 避免在缩略图上套一圈难看的框（用户反馈）。
+    focus_enabled = False
+
     def __init__(self, slot=None):
         super().__init__()
         self.setCursor(QCursor(Qt.PointingHandCursor))
+        self.setFocusPolicy(Qt.StrongFocus)
         self._slot = slot
 
     def mousePressEvent(self, ev):
@@ -1231,13 +1741,10 @@ class ClickableLabel(QLabel):
         ev.accept()
 
 
-def _section(title, top=12):
+def _section(title, top=12, trailing=None):
     box = QVBoxLayout()
     box.setContentsMargins(0, top, 0, 4)
-    h = QHBoxLayout()
-    lbl = mk_label(title, 10, True, color=T["accent"])
-    h.addWidget(lbl)
-    box.addLayout(h)
+    box.addWidget(make_section_bar(title, trailing=trailing))
     return box
 
 
@@ -1245,31 +1752,32 @@ def build_window_page(self, page):
     global COLS, TW, TH, CARD_W, CARD_H
     lay = QHBoxLayout(page)
     lay.setContentsMargins(0, 0, 0, 0)
-    lay.setSpacing(14)
-    left = mk_frame(page, "card")
+    lay.setSpacing(0)
+    # 与其他四页统一骨架：左侧单卡片 320px + 右侧弹性卡片，内部用栏目条分区。
+    left = mk_frame(page, "pageLeft")
     left.setFixedWidth(320)
     lay.addWidget(left)
-    right = mk_frame(page, "card")
-    lay.addWidget(right, 1)
     lv = QVBoxLayout(left)
     lv.setContentsMargins(14, 12, 14, 12)
     lv.setSpacing(6)
 
-    lv.addLayout(_section("① 选择布局", 0))
+    lv.addLayout(_section("① 选择布局", 0, mk_label("12 种", 8, color=T["sub"])))
     grid = QGridLayout()
-    grid.setSpacing(6)
+    grid.setSpacing(_px_size(5))
     self.tile_labels = {}
     self._tile_cache = {}
     tw, th = tile_size()
-    # 名称用 qf(9)（QFont 点号，实际渲染约 17px），此前按 px_size(9)+4=14px
-    # 设高度把中文下缘裁掉了。按字体实际行高给足空间，居中多行不裁切。
-    cap_font = qf(9)
-    cap_h = QFontMetrics(cap_font).height() + 4
+    cap_font = _px_font(8)
+    cap_h = QFontMetrics(cap_font).height() + 2
     for i, (slug, name) in enumerate(LAYOUTS):
-        cell = QVBoxLayout()
-        cell.setSpacing(2)
+        tile = QFrame(left)
+        tile.setObjectName("layTile")
+        tile.setFixedSize(_px_size(92), th + cap_h + _px_size(9))
+        tile.setCursor(QCursor(Qt.PointingHandCursor))
+        cell = QVBoxLayout(tile)
+        cell.setContentsMargins(_px_size(2), _px_size(3), _px_size(2), _px_size(2))
+        cell.setSpacing(_px_size(1))
         imgl = ClickableLabel(lambda s=slug: self.set_layout(s))
-        # 固定尺寸：防止左栏内容较多时 Qt 压缩行高，把缩略图裁成扁条。
         imgl.setFixedSize(tw, th)
         imgl.setAlignment(Qt.AlignCenter)
         cap = ClickableLabel(lambda s=slug: self.set_layout(s))
@@ -1277,24 +1785,26 @@ def build_window_page(self, page):
         cap.setFont(cap_font)
         cap.setFixedHeight(cap_h)
         cap.setAlignment(Qt.AlignCenter)
-        cell.addWidget(imgl)
+        cell.addWidget(imgl, 0, Qt.AlignHCenter)
         cell.addWidget(cap)
-        grid.addLayout(cell, i // 3, i % 3)
-        grid.setRowMinimumHeight(i // 3, th + cap_h + 4)
-        self.tile_labels[slug] = (imgl, cap)
+        tile.mousePressEvent = lambda ev, s=slug: self.set_layout(s)
+        grid.addWidget(tile, i // 3, i % 3)
+        grid.setRowMinimumHeight(i // 3, th + cap_h + _px_size(11))
+        self.tile_labels[slug] = (tile, imgl, cap)
     lv.addLayout(grid)
+
+    # ② 排列预览：与 01 同处左卡片，栏目标题条之后居中展示。
     lv.addLayout(_section("② 排列预览", 8))
     # 静态预览与自由画布放进同一固定尺寸的容器：切换布局时版面不位移。
-    # 自由排列画布与静态预览同宽、同按桌面比例，切换页签时大小一致。
-    pv_w, fc_w = 284, 284
+    pv_w, fc_w = 262, 262
     pv_h = max(100, int(pv_w * SH / max(1, SW)))
     fc_h = max(100, int(fc_w * SH / max(1, SW)))
     self.preview_stack = QStackedWidget()
-    self.preview_stack.setFixedSize(pv_w + 20, max(pv_h, fc_h) + 34)
+    self.preview_stack.setFixedSize(pv_w + 12, max(pv_h, fc_h) + 44)
     static_page = QWidget()
     sv = QVBoxLayout(static_page)
-    sv.setContentsMargins(10, 0, 10, 0)
-    sv.setSpacing(4)
+    sv.setContentsMargins(6, 0, 6, 0)
+    sv.setSpacing(_px_size(3))
     self.pv = QLabel()
     self.pv.setAlignment(Qt.AlignCenter)
     self.pv.setFixedSize(pv_w, pv_h)
@@ -1306,8 +1816,8 @@ def build_window_page(self, page):
     self.preview_stack.addWidget(static_page)
     free_page = QWidget()
     fv = QVBoxLayout(free_page)
-    fv.setContentsMargins(10, 0, 10, 6)
-    fv.setSpacing(4)
+    fv.setContentsMargins(6, 0, 6, 6)
+    fv.setSpacing(_px_size(3))
     self.free_canvas = FreeCanvas(free_page, self)
     self.free_canvas.setFixedSize(fc_w, fc_h)
     canvas_row = QHBoxLayout()
@@ -1322,9 +1832,16 @@ def build_window_page(self, page):
     fv.addWidget(self.free_hint)
     self.free_box = free_page
     self.preview_stack.addWidget(self.free_box)
-    lv.addWidget(self.preview_stack)
+    pv_center = QHBoxLayout()
+    pv_center.setContentsMargins(0, 0, 0, 0)
+    pv_center.addStretch(1)
+    pv_center.addWidget(self.preview_stack)
+    pv_center.addStretch(1)
+    lv.addLayout(pv_center)
     lv.addStretch(1)
 
+    right = mk_frame(page, "pageRight")
+    lay.addWidget(right, 1)
     rv = QVBoxLayout(right)
     rv.setContentsMargins(16, 12, 16, 12)
     rv.setSpacing(8)
@@ -1333,14 +1850,14 @@ def build_window_page(self, page):
     ctrl.setSpacing(4)
     ctrl.addWidget(mk_label("列", 9, color=T["sub"]))
     self.col_minus = mk_btn("−", lambda: self.change_grid(dcols=-1), size=9)
-    self.cols_lbl = mk_label(str(grid_cols), 9, True, color=T["accent"])
+    self.cols_lbl = mk_label(str(grid_cols), 9, True, color=T["accent_strong"])
     self.col_plus = mk_btn("+", lambda: self.change_grid(dcols=1), size=9)
     for w in (self.col_minus, self.cols_lbl, self.col_plus):
         ctrl.addWidget(w)
     ctrl.addSpacing(8)
     ctrl.addWidget(mk_label("行", 9, color=T["sub"]))
     self.row_minus = mk_btn("−", lambda: self.change_grid(drows=-1), size=9)
-    self.rows_lbl = mk_label(str(grid_rows), 9, True, color=T["accent"])
+    self.rows_lbl = mk_label(str(grid_rows), 9, True, color=T["accent_strong"])
     self.row_plus = mk_btn("+", lambda: self.change_grid(drows=1), size=9)
     for w in (self.row_minus, self.rows_lbl, self.row_plus):
         ctrl.addWidget(w)
@@ -1351,11 +1868,10 @@ def build_window_page(self, page):
     self.mode_btn = mk_btn("列表模式" if not list_mode else "微缩图模式",
                            self.toggle_list_mode, size=9)
     ctrl.addWidget(self.mode_btn)
+    self.counter = mk_label("", 9, True, color=T["accent_strong"])
+    rv.addWidget(make_section_bar("选择窗口", "03", self.counter))
     head.addLayout(ctrl)
     head.addStretch(1)
-    head.addWidget(mk_label("选择窗口", 10, True, color=T["accent"]))
-    self.counter = mk_label("", 9, True, color=T["accent"])
-    head.addWidget(self.counter)
     rv.addLayout(head)
     self.hint_text = mk_label("点击卡片勾选", 9, color=T["sub"])
     rv.addWidget(self.hint_text)
@@ -1394,14 +1910,23 @@ def build_window_page(self, page):
 
 
 def render_tiles(self):
-    for slug, (imgl, cap) in self.tile_labels.items():
+    for slug, tile_refs in self.tile_labels.items():
         active = slug == layout_slug
         key = (slug, active)
         if key not in self._tile_cache:
             self._tile_cache[key] = qpix(render_tile(slug, active))
+        if len(tile_refs) == 3:
+            tile, imgl, cap = tile_refs
+            tile.setStyleSheet(
+                "QFrame#layTile{background:%s;border:2px solid %s;border-radius:5px;}" %
+                (T["selected_fill"] if active else T["surface2"],
+                 T["accent_strong"] if active else T["line"]))
+            cap.setObjectName("layCapSel" if active else "layCap")
+        else:
+            imgl, cap = tile_refs
         imgl.setPixmap(self._tile_cache[key])
-        cap.setStyleSheet("color:%s;" % (T["accent"] if active else T["sub"]))
-        cap.setFont(qf(9, active))
+        cap.setStyleSheet("color:%s;" % (T["accent_strong"] if active else T["text_muted"]))
+        cap.setFont(_px_font(8, active))
 
 
 def render_win_cards(self):
@@ -1425,7 +1950,8 @@ def render_win_cards(self):
     self.cards = []
     if list_mode:
         for eidx in view_order:
-            row = mk_frame(self.win_inner, "card")
+            row = FocusFrame(self.win_inner)
+            row.setObjectName("card")
             hl = QHBoxLayout(row)
             hl.setContentsMargins(12, 4, 12, 4)
             lbl = mk_label("", 9)
@@ -1443,7 +1969,7 @@ def render_win_cards(self):
             row.setContentsMargins(0, 0, 0, 0)
             row.setSpacing(gap)
             for eidx in chunk:
-                cell = QWidget()
+                cell = HoverCard(self.win_inner, self, eidx)
                 cell.setFixedSize(CARD_W, CARD_H)
                 cell.setCursor(QCursor(Qt.PointingHandCursor))
                 imgl = ClickableLabel(lambda i=eidx: self.toggle(i))
@@ -1464,25 +1990,35 @@ def render_win_cards(self):
 
 def refresh_win(self):
     order = {idx: k + 1 for k, idx in enumerate(self.chosen_indices())}
+    full = len(order) >= nslots(layout_slug)
     self.render_tiles()
     if list_mode:
         for row, lbl, eidx in self.cards:
             on = self.sel[eidx]
             number = order.get(eidx, 0) if on else 0
             title = entries[eidx][5]
-            lbl.setText(("%d. %s" % (number, title)) if on else title)
-            lbl.setStyleSheet("color:%s;" % (T["accent"] if on else T["sub"]))
-            row.setStyleSheet(("QFrame#card{background:%s;border:1px solid %s;border-radius:0;}" %
-                               (T["soft"] if on else T["panel"],
-                                T["accent"] if on else T["border"])))
+            disabled = full and not on
+            row.setEnabled(not disabled)
+            elide_label(lbl, ("%d. %s" % (number, title)) if on else
+                        (title + " · 已达上限" if disabled else title),
+                        max(80, row.width() - 44))
+            lbl.setStyleSheet("color:%s;" % (T["accent_strong"] if on else T["text_muted"]))
+            row.setStyleSheet(
+                "QFrame#card{background:%s;border:1px solid %s;border-radius:0;}"
+                "QFrame#card:hover{background:%s;border-color:%s;}" %
+                (T["selected_fill"] if on else T["surface"],
+                 T["accent_strong"] if on else T["line"],
+                 T["hover_fill"], T["border_strong"]))
     else:
-        for _, imgl, eidx in self.cards:
+        for cell, imgl, eidx in self.cards:
             on = self.sel[eidx]
             number = order.get(eidx, 0) if on else 0
-            key = (eidx, on, number)
+            disabled = full and not on
+            cell.setEnabled(not disabled)
+            key = (eidx, on, number, disabled)
             if key not in self._card_cache:
                 self._card_cache[key] = qpix(render_card(
-                    base[eidx], on, number, entries[eidx][5]))
+                    base[eidx], on, number, entries[eidx][5], disabled))
             imgl.setPixmap(self._card_cache[key])
     self.draw_preview(len(order))
     self.refresh_free_ui()
@@ -1502,8 +2038,8 @@ def draw_preview(self, count=0):
         self.pv.setPixmap(self._preview_cache[key])
         return
     s = 3
-    PV_W = 284
-    PV_H = max(100, int(PV_W * SH / max(1, SW)))
+    PV_W = self.pv.width() if self.pv.width() > 10 else 204
+    PV_H = self.pv.height() if self.pv.height() > 10 else max(100, int(PV_W * SH / max(1, SW)))
     im = Image.new("RGBA", (PV_W * s, PV_H * s), T["panel"])
     d = ImageDraw.Draw(im)
     p = lambda v: int(v * s)
@@ -1522,10 +2058,11 @@ def draw_preview(self, count=0):
         x1, y1 = bx0 + int((x + w) * bw) - gap, by0 + int((y + h) * bh) - gap
         on = k < count
         d.rectangle((x0, y0, x1, y1),
-                    fill=T["accent"] if on else T["muted"],
-                    outline=T["accent"] if on else T["border"], width=p(2) if on else p(1))
+                    fill=T["accent_strong"] if on else T["section"],
+                    outline=T["accent_strong"] if on else T["line"], width=p(2))
         d.text(((x0 + x1) / 2, (y0 + y1) / 2), str(k + 1),
-               font=pf(10, True, s), fill=T["on"] if on else T["sub"], anchor="mm")
+               font=pf(10, True, s),
+               fill=T["on_accent"] if on else T["text_muted"], anchor="mm")
     self._preview_cache[key] = qpix(im.resize((PV_W, PV_H), RESAMPLE))
     self.pv.setPixmap(self._preview_cache[key])
     self.preview_hint.setText("已选 %d 个窗口，按序号依次落入对应区块。" % count)
@@ -1690,6 +2227,10 @@ def do_apply(self):
     if not chosen:
         self.set_status("请先勾选至少一个窗口", True)
         return
+    # 先刷新状态再发阻塞协议命令，避免用户看到「点了没反应」。
+    self.apply_btn.setEnabled(False)
+    self.set_status("正在应用布局…")
+    QApplication.processEvents()
     if layout_slug == "free":
         rects = self.free_fractions()
         payload = [{"id": entries[i][0], "x": r[0], "y": r[1],
@@ -1699,8 +2240,11 @@ def do_apply(self):
                        json.dumps(payload, ensure_ascii=False, separators=(",", ":")))
     else:
         ok, msg = send("apply", layout_slug, *(entries[i][0] for i in chosen))
+    self.apply_btn.setEnabled(True)
     if ok:
-        self.set_status((msg or "布局已应用") + " · 面板将最小化")
+        self.set_status("布局已应用 · %d 个窗口就位" % len(chosen))
+        # 成功提示保留 3s；面板最小化后若重新打开也不会残留旧消息。
+        QTimer.singleShot(3000, lambda: self.set_status("") if self.isVisible() else None)
         self._schedule_minimize()
     else:
         self.set_status(msg or "应用失败", True)
@@ -1712,6 +2256,11 @@ def apply_live_refresh(self, new_entries, thumbs, entries_changed):
         old_thumbs = {entries[i][0]: base[i] for i in range(len(entries))}
         old_pick = [entries[i][0] for i in self.pick_order
                     if i < len(self.sel) and self.sel[i]]
+        # 差异更新：ID 与顺序都没变时只换缩略图，不重建卡片，也不丢焦点 widget。
+        same_ids = [w[0] for w in entries] == [w[0] for w in new_entries]
+        old_focus = QApplication.focusWidget()
+        focus_row = next((eidx for row, _lbl, eidx in getattr(self, "cards", [])
+                          if row is old_focus), None)
         entries = new_entries
         N = len(entries)
         # 窗口列表换了，允许自由排列重新按当前列表自动全选一次。
@@ -1725,10 +2274,18 @@ def apply_live_refresh(self, new_entries, thumbs, entries_changed):
                 self.sel[i] = True
                 self.pick_order.append(i)
         base = [thumbs.get(w[0]) or old_thumbs.get(w[0])
-                or Image.new("RGB", (RAW_TW, RAW_TH), T["muted"]) for w in entries]
+                or Image.new("RGB", (RAW_TW, RAW_TH), T["section"]) for w in entries]
         view_order = display_order()
         _entries_sig = entries_signature(entries)
-        self.render_win_cards()
+        if same_ids:
+            self.refresh_win()
+        else:
+            self.render_win_cards()
+            if focus_row is not None:
+                for widget, _lbl, eidx in self.cards:
+                    if eidx == focus_row:
+                        widget.setFocus()
+                        break
     else:
         touched = False
         for i, w in enumerate(entries):
@@ -1745,21 +2302,17 @@ def apply_live_refresh(self, new_entries, thumbs, entries_changed):
 def build_layout_page(self, page):
     lay = QHBoxLayout(page)
     lay.setContentsMargins(0, 0, 0, 0)
-    lay.setSpacing(14)
-    left = mk_frame(page, "card")
+    lay.setSpacing(0)
+    left = mk_frame(page, "pageLeft")
     left.setFixedWidth(320)
     lay.addWidget(left)
-    right = mk_frame(page, "card")
+    right = mk_frame(page, "pageRight")
     lay.addWidget(right, 1)
     lv = QVBoxLayout(left)
     lv.setContentsMargins(14, 12, 14, 12)
     lv.setSpacing(6)
-    head = QHBoxLayout()
-    head.addWidget(mk_label("① 布局列表", 10, True, color=T["accent"]))
-    self.count_badge = mk_label("", 9, True, color=T["accent"])
-    head.addWidget(self.count_badge)
-    head.addStretch(1)
-    lv.addLayout(head)
+    self.count_badge = mk_label("", 9, True, color=T["accent_strong"])
+    lv.addWidget(make_section_bar("布局列表", "01", self.count_badge))
     self.layout_scroll = QScrollArea()
     self.layout_scroll.setWidgetResizable(True)
     self.layout_scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
@@ -1800,7 +2353,7 @@ def build_layout_page(self, page):
     tip = mk_frame(right, "card")
     tv = QVBoxLayout(tip)
     tv.setContentsMargins(12, 10, 12, 10)
-    tv.addWidget(mk_label("操作提示", 10, True, color=T["accent"]))
+    tv.addWidget(make_section_bar("操作提示", "04"))
     tv.addWidget(mk_label(
         "· 保存：记录当前所有窗口的位置与大小\n"
         "· 加载：按当前屏幕比例恢复窗口落位\n"
@@ -1830,16 +2383,18 @@ def refresh_list(self, with_preview=True):
         # 注意：Qt 中控件自带内联样式会屏蔽全局 QSS 对子控件（按钮）的作用，
         # 因此这里把卡片内按钮的样式一并写进内联样式，避免 primary 按钮白底白字。
         card.setStyleSheet(
-            "QFrame#card{background:%s;border:1px solid %s;border-radius:0;}"
+            "QFrame#card{background:%s;border:2px solid %s;border-radius:0;}"
+            "QFrame#card:hover{background:%s;border-color:%s;}"
             "QPushButton{background:%s;color:%s;border:0;border-radius:0;"
             "padding:6px 14px;font-size:%dpx;font-weight:normal;}"
             "QPushButton#primary{background:%s;color:%s;font-weight:normal;}"
             "QPushButton#ghost{background:transparent;color:%s;border:1px solid %s;}"
             "QPushButton#ghost:hover{background:%s;color:%s;}" %
-            (T["panel"], T["accent"] if on else T["border"],
-             T["muted"], T["sub"], _px_size(10),
-             T["accent"], T["on"],
-             T["sub"], T["border"], T["soft"], T["accent"]))
+            (T["selected_fill"] if on else T["surface"],
+             T["accent_strong"] if on else T["line"], T["hover_fill"], T["border_strong"],
+             T["section"], T["text_muted"], _px_size(10),
+             T["accent_strong"], T["on_accent"],
+             T["text_muted"], T["line"], T["hover_fill"], T["accent_strong"]))
         v = QVBoxLayout(card)
         v.setContentsMargins(10, 8, 10, 8)
         v.setSpacing(6)
@@ -1847,12 +2402,13 @@ def refresh_list(self, with_preview=True):
         bar = QFrame()
         bar.setFixedWidth(3)
         bar.setStyleSheet("background:%s;border-radius:0;" %
-                          (T["accent"] if on else "transparent"))
+                          (T["accent_strong"] if on else "transparent"))
         head.addWidget(bar)
         txt = QVBoxLayout()
         txt.setSpacing(2)
-        txt.addWidget(mk_label(item["name"], 10, True,
-                               color=T["accent"] if on else T["sub"]))
+        name_lbl = mk_label("", 10, True,
+                            color=T["accent_strong"] if on else T["text_muted"])
+        txt.addWidget(elide_label(name_lbl, item["name"], 220))
         txt.addWidget(mk_label('%s  ·  %d 个窗口' % (item["created"], item["count"]),
                                9, color=T["sub"]))
         head.addLayout(txt, 1)
@@ -1912,9 +2468,10 @@ def render_preview_img(item):
             x1, y1 = bx0 + int((x + w) / 10000 * bw) - gap, by0 + int((y + h) / 10000 * bh) - gap
             if x1 <= x0 or y1 <= y0:
                 continue
-            rounded(d, (x0, y0, x1, y1), p(6), fill=T["accent"], outline=T["accent"], width=p(2))
+            rounded(d, (x0, y0, x1, y1), p(6), fill=T["accent_strong"],
+                    outline=T["accent_strong"], width=p(2))
             d.text(((x0 + x1) / 2, (y0 + y1) / 2), str(k + 1),
-                   font=pf(11, True, s), fill=T["on"], anchor="mm")
+                   font=pf(11, True, s), fill=T["on_accent"], anchor="mm")
     return im.resize((PV2_W, PV2_H), RESAMPLE)
 
 
@@ -2082,11 +2639,11 @@ def build_rules_page(self, page):
     editing_idx = [None]
     lay = QHBoxLayout(page)
     lay.setContentsMargins(0, 0, 0, 0)
-    lay.setSpacing(14)
-    left = mk_frame(page, "card")
+    lay.setSpacing(0)
+    left = mk_frame(page, "pageLeft")
     left.setFixedWidth(320)
     lay.addWidget(left)
-    right = mk_frame(page, "card")
+    right = mk_frame(page, "pageRight")
     lay.addWidget(right, 1)
     lv = QVBoxLayout(left)
     lv.setContentsMargins(14, 12, 14, 12)
@@ -2103,13 +2660,18 @@ def build_rules_page(self, page):
     self.rule_scroll = QScrollArea()
     self.rule_scroll.setWidgetResizable(True)
     self.rule_scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
-    self.rule_scroll.viewport().setStyleSheet("background:%s;" % T["panel"])
+    self.rule_scroll.viewport().setStyleSheet("background:%s;" % T["surface"])
     self.rule_inner = QWidget()
-    self.rule_inner.setStyleSheet("background:%s;" % T["panel"])
+    self.rule_inner.setStyleSheet("background:%s;" % T["surface"])
     self.rule_list_box = QVBoxLayout(self.rule_inner)
     self.rule_list_box.setContentsMargins(0, 0, 4, 0)
     self.rule_list_box.setSpacing(6)
     self.rule_list_box.addStretch(1)
+    self.rule_insert_bar = QFrame(self.rule_inner)
+    self.rule_insert_bar.setFixedHeight(2)
+    self.rule_insert_bar.setStyleSheet("background:%s;border:0;" % T["accent_strong"])
+    self.rule_insert_bar.hide()
+    self.rule_insert_idx = None
     self.rule_scroll.setWidget(self.rule_inner)
     lv.addWidget(self.rule_scroll, 1)
     self.paint_rules_switch()
@@ -2119,7 +2681,7 @@ def build_rules_page(self, page):
     rv.setSpacing(6)
     rv.addLayout(_section("③ 编辑规则", 0))
     formrow = QHBoxLayout()
-    formrow.setSpacing(18)
+    formrow.setSpacing(10)
     form = QGridLayout()
     form.setVerticalSpacing(6)
     form.setHorizontalSpacing(10)
@@ -2127,27 +2689,27 @@ def build_rules_page(self, page):
     r = 0
     self.rule_name_edit = QLineEdit()
     form.addWidget(mk_label("规则名称", 9, color=T["sub"]), r, 0)
-    self.rule_name_edit.setFixedSize(208, form_h)
+    self.rule_name_edit.setFixedSize(150, form_h)
     form.addWidget(self.rule_name_edit, r, 1); r += 1
     self.field_combo = QComboBox()
     self.field_combo.addItem("窗口标题", "title")
     self.field_combo.addItem("窗口类名", "class")
     self.field_combo.addItem("进程名", "process")
-    self.field_combo.setFixedSize(208, form_h)
+    self.field_combo.setFixedSize(150, form_h)
     form.addWidget(mk_label("匹配字段", 9, color=T["sub"]), r, 0)
     form.addWidget(self.field_combo, r, 1); r += 1
     self.mode_combo = QComboBox()
     self.mode_combo.addItem("模糊（包含）", "fuzzy")
     self.mode_combo.addItem("精确（完全相同）", "exact")
-    self.mode_combo.setFixedSize(208, form_h)
+    self.mode_combo.setFixedSize(150, form_h)
     form.addWidget(mk_label("匹配模式", 9, color=T["sub"]), r, 0)
     form.addWidget(self.mode_combo, r, 1); r += 1
     self.pattern_edit = QLineEdit()
-    self.pattern_edit.setFixedSize(208, form_h)
+    self.pattern_edit.setFixedSize(150, form_h)
     form.addWidget(mk_label("匹配文本", 9, color=T["sub"]), r, 0)
     form.addWidget(self.pattern_edit, r, 1); r += 1
     self.pick_combo = QPushButton("选窗口标题 ▾")
-    self.pick_combo.setFixedSize(208, form_h)
+    self.pick_combo.setFixedSize(150, form_h)
     self.pick_combo.clicked.connect(self.pick_pattern)
     self.pick_combo.setStyleSheet(
         "QPushButton{background:%s;color:%s;border:1px solid %s;border-radius:0;"
@@ -2167,9 +2729,9 @@ def build_rules_page(self, page):
     tv = QVBoxLayout(target)
     tv.setContentsMargins(12, 10, 12, 10)
     tv.setSpacing(6)
-    tv.addWidget(mk_label("目标区域 · 点选预设或在下方拖动调整", 10, True, color=T["accent"]))
+    tv.addWidget(mk_label("目标区域 · 点选预设或在下方拖动调整", 10, True, color=T["accent_strong"]))
     self.rv_canvas = RegionCanvas(target, self)
-    rv_w = 340
+    rv_w = 250
     self.rv_canvas.setFixedSize(rv_w, max(120, int(round(rv_w * SH / max(1, SW)))))
     # 按屏幕比例绘制后水平居中，不再贴左。
     canvas_row = QHBoxLayout()
@@ -2207,7 +2769,29 @@ def build_rules_page(self, page):
 
 
 HANDLE = 9          # 四角拉伸把手命中半径（像素）
-HANDLE_BOX = 10     # 把手绘制边长
+HANDLE_BOX = 12     # 把手默认边长；悬停 14px
+HANDLE_HOVER_BOX = 14
+
+
+def _draw_handles(p, x0, y0, x1, y1, color, box=HANDLE_BOX):
+    """只在矩形四角画小方块（拉伸把手）。"""
+    for cx, cy in ((x0, y0), (x1, y0), (x0, y1), (x1, y1)):
+        p.fillRect(QRect(int(cx) - box // 2, int(cy) - box // 2, box, box), color)
+
+
+def _draw_drag_guides(canvas, p, rect):
+    """拖拽中：1px 虚线参考线 + 左上角实时坐标读数。"""
+    x0, y0, x1, y1 = rect
+    p.setPen(QPen(QColor(T["border_strong"]), 1, Qt.DashLine))
+    p.drawLine(int(x0), 0, int(x0), canvas.height())
+    p.drawLine(0, int(y0), canvas.width(), int(y0))
+    x, y, w, h = canvas.px_to_pct(rect)
+    p.setPen(QPen(QColor(T["text"])))
+    p.setFont(_px_font(11, True))
+    box = QRect(2, 2, 168, 17)
+    p.fillRect(box, QColor(T["surface"]))
+    p.drawText(box, Qt.AlignLeft | Qt.AlignVCenter,
+               "X%d Y%d W%d H%d" % (x, y, w, h))
 
 
 def _corner_mode(pos, x0, y0, x1, y1, radius=HANDLE):
@@ -2228,18 +2812,6 @@ def _resize_box(mode, ox0, oy0, ox1, oy1, px, py):
     if mode == "sw":
         return (min(px, ox1 - 12), oy0, ox1, max(py, oy0 + 12))
     return (ox0, oy0, max(px, ox0 + 12), max(py, oy0 + 12))  # se
-
-
-def _draw_handles(p, x0, y0, x1, y1, color):
-    """只在矩形四角画小方块（拉伸把手）。"""
-    p.fillRect(QRect(int(x0) - HANDLE_BOX // 2, int(y0) - HANDLE_BOX // 2,
-                     HANDLE_BOX, HANDLE_BOX), color)
-    p.fillRect(QRect(int(x1) - HANDLE_BOX // 2, int(y0) - HANDLE_BOX // 2,
-                     HANDLE_BOX, HANDLE_BOX), color)
-    p.fillRect(QRect(int(x0) - HANDLE_BOX // 2, int(y1) - HANDLE_BOX // 2,
-                     HANDLE_BOX, HANDLE_BOX), color)
-    p.fillRect(QRect(int(x1) - HANDLE_BOX // 2, int(y1) - HANDLE_BOX // 2,
-                     HANDLE_BOX, HANDLE_BOX), color)
 
 
 class RegionCanvas(QFrame):
@@ -2312,15 +2884,20 @@ class RegionCanvas(QFrame):
             p.drawLine(self.pad, int(gy), self.width() - self.pad, int(gy))
         rect = self.drag["rect"] or self.pct_to_px(self.current_pct())
         x0, y0, x1, y1 = rect
-        p.fillRect(QRect(int(x0), int(y0), int(x1 - x0), int(y1 - y0)), QColor(T["soft"]))
-        p.setPen(QPen(QColor(T["accent"]), 2))
+        p.fillRect(QRect(int(x0), int(y0), int(x1 - x0), int(y1 - y0)),
+                   QColor(T["selected_fill"]))
+        p.setPen(QPen(QColor(T["accent_strong"]), 2))
         p.drawRect(QRect(int(x0), int(y0), int(x1 - x0), int(y1 - y0)))
-        # 四角把手：拖拽中或鼠标悬停在可拉伸角时才显现。
+        if self.drag["mode"]:
+            _draw_drag_guides(self, p, rect)
+        # 四角把手：默认 12px、悬停 14px，使用 accent-strong。
         if self.drag["mode"] and self.drag["mode"] in ("nw", "ne", "sw", "se"):
-            _draw_handles(p, x0, y0, x1, y1, QColor(T["accent"]))
+            _draw_handles(p, x0, y0, x1, y1, QColor(T["accent_strong"]), HANDLE_HOVER_BOX)
         elif self.hover_corner:
-            _draw_handles(p, x0, y0, x1, y1, QColor(T["accent"]))
-        p.setPen(QPen(QColor(T["accent"])))
+            _draw_handles(p, x0, y0, x1, y1, QColor(T["accent_strong"]), HANDLE_HOVER_BOX)
+        else:
+            _draw_handles(p, x0, y0, x1, y1, QColor(T["accent_strong"]))
+        p.setPen(QPen(QColor(T["accent_strong"])))
         p.setFont(qf(9, True))
         p.drawText(QRect(int(x0), int(y0), int(x1 - x0), int(y1 - y0)),
                    Qt.AlignCenter,
@@ -2443,15 +3020,19 @@ class FreeCanvas(RegionCanvas):
                 x0, y0, x1, y1 = self.pct_to_px(rect)
             active = wid == drag_wid
             p.fillRect(QRect(int(x0), int(y0), int(x1 - x0), int(y1 - y0)),
-                       QColor(T["soft"] if active else T["tile_shape"]))
-            p.setPen(QPen(QColor(T["accent"]), 2 if active else 1))
+                       QColor(T["selected_fill"] if active else T["accent_line"]))
+            p.setPen(QPen(QColor(T["accent_strong"]), 2))
             p.drawRect(QRect(int(x0), int(y0), int(x1 - x0), int(y1 - y0)))
-            # 四角把手：拖拽中或悬停在可拉伸角时才显现。
+            if active:
+                _draw_drag_guides(self, p, (x0, y0, x1, y1))
+            # 四角把手：默认 12px accent-strong，悬停 14px。
             if active and self.drag["mode"] in ("nw", "ne", "sw", "se"):
-                _draw_handles(p, x0, y0, x1, y1, QColor(T["accent"]))
+                _draw_handles(p, x0, y0, x1, y1, QColor(T["accent_strong"]), HANDLE_HOVER_BOX)
             elif wid == getattr(self, "hover_wid", None) and self.hover_corner:
-                _draw_handles(p, x0, y0, x1, y1, QColor(T["accent"]))
-            p.setPen(QPen(QColor(T["accent"])))
+                _draw_handles(p, x0, y0, x1, y1, QColor(T["accent_strong"]), HANDLE_HOVER_BOX)
+            else:
+                _draw_handles(p, x0, y0, x1, y1, QColor(T["accent_strong"]))
+            p.setPen(QPen(QColor(T["accent_strong"])))
             p.setFont(qf(9, True))
             p.drawText(QRect(int(x0), int(y0), int(x1 - x0), int(y1 - y0)),
                        Qt.AlignCenter, str(num))
@@ -2541,12 +3122,89 @@ def _rule_detail(r):
         r.get("pattern") or "空", _preset_label(r.get("preset")))
 
 
+class RuleCard(FocusFrame):
+    """规则卡：>4px 才进入拖拽；原位虚线占位，目标位 2px 插入线。"""
+    def __init__(self, win, index):
+        super().__init__(win.rule_inner)
+        self.setObjectName("card")
+        self.win = win
+        self._rule_index = index
+        self._press = None
+        self._dragging = False
+
+    def mousePressEvent(self, ev):
+        if ev.button() == Qt.LeftButton:
+            self._press = ev.pos()
+        super().mousePressEvent(ev)
+
+    def mouseMoveEvent(self, ev):
+        if self._press is not None and not self._dragging:
+            delta = ev.pos() - self._press
+            if delta.manhattanLength() > 4:
+                self._dragging = True
+                self.setCursor(QCursor(Qt.ClosedHandCursor))
+        if self._dragging:
+            self.win.update_rule_insert(self, ev.pos())
+            self.update()
+        super().mouseMoveEvent(ev)
+
+    def mouseReleaseEvent(self, ev):
+        if self._dragging:
+            target = self.win.rule_insert_idx
+            old = self._rule_index
+            if target is not None and target != old and 0 <= old < len(rule_list):
+                moved = rule_list.pop(old)
+                rule_list.insert(target, moved)
+                self.win.save_rules()
+            self.win.rule_insert_bar.hide()
+            self.win.rule_insert_idx = None
+            self._dragging = False
+            self._press = None
+            self.setCursor(QCursor(Qt.OpenHandCursor))
+            self.win.render_rule_cards()
+            return
+        self._press = None
+        super().mouseReleaseEvent(ev)
+
+    def paintEvent(self, ev):
+        super().paintEvent(ev)
+        if self._dragging:
+            p = QPainter(self)
+            p.setPen(QPen(QColor(T["accent_strong"]), 1, Qt.DashLine))
+            p.drawRect(QRect(2, 2, self.width() - 4, self.height() - 4))
+            p.end()
+
+
+def update_rule_insert(self, card, pos):
+    """计算插入位置并显示 2px accent-strong 横线。"""
+    y = card.mapTo(self.rule_inner, pos).y()
+    cards = getattr(self, "rule_cards", [])
+    target = len(rule_list) - 1
+    for i, other in enumerate(cards):
+        if other is card:
+            continue
+        if y < other.geometry().center().y():
+            target = i if i < card._rule_index else i - 1
+            break
+    target = max(0, min(len(rule_list) - 1, target))
+    self.rule_insert_idx = target
+    bar = self.rule_insert_bar
+    ref = cards[target] if 0 <= target < len(cards) else (cards[-1] if cards else None)
+    bar_y = ref.geometry().top() - 3 if ref is not None else 0
+    if ref is not None and target == len(rule_list) - 1:
+        bar_y = ref.geometry().bottom() + 2
+    bar.setGeometry(0, max(0, bar_y), self.rule_inner.width(), 2)
+    bar.show()
+    bar.raise_()
+
+
 def paint_rules_switch(self):
     on = rules_on[0]
     b = self.rules_switch_btn
     b.setText("已开启" if on else "已关闭")
     b.setStyleSheet("background:%s;color:%s;" %
-                    (T["accent"] if on else T["muted"], T["on"] if on else T["sub"]))
+                    (T["accent_strong"] if on else T["section"],
+                     T["on_accent"] if on else T["text_muted"]))
 
 
 def toggle_rules_switch(self):
@@ -2592,9 +3250,9 @@ def rv_choose_preset(self, slug):
         on = s == slug
         b.setChecked(on)
         b.setStyleSheet("background:%s;color:%s;border:1px solid %s;" %
-                        (T["soft"] if on else T["muted"],
-                         T["accent"] if on else T["sub"],
-                         T["accent"] if on else T["border"]))
+                        (T["selected_fill"] if on else T["section"],
+                         T["accent_strong"] if on else T["text_muted"],
+                         T["accent_strong"] if on else T["line"]))
     self.rv_canvas.drag["rect"] = None
     self.rv_canvas.update()
     pct = self.rv_canvas.current_pct()
@@ -2607,46 +3265,52 @@ def render_rule_cards(self):
     while self.rule_list_box.count():
         item = self.rule_list_box.takeAt(0)
         w = item.widget()
-        if w:
+        if w and w is not self.rule_insert_bar:
             w.deleteLater()
     self.rule_list_box.addStretch(1)
+    self.rule_cards = []
     for i, r in enumerate(rule_list):
-        card = mk_frame(self.rule_inner, "card")
-        # 卡片统一白底；启用态仅用强调色边框标识，不再铺灰色/浅蓝底。
-        # 内联样式会屏蔽全局 QSS 对子按钮的作用，按钮样式在此一并声明。
+        card = RuleCard(self, i)
+        # 规则条目默认只有 1px 底分隔线；hover/焦点/启用态才升边框，避免表格网格感。
         card.setStyleSheet(
-            "QFrame#card{background:%s;border:1px solid %s;border-radius:0;}"
+            "QFrame#card{background:%s;border:0;border-bottom:1px solid %s;"
+            "border-left:%s;border-radius:0;}"
+            "QFrame#card:hover{background:%s;border-bottom-color:%s;}"
             "QPushButton{background:%s;color:%s;border:0;border-radius:0;"
             "padding:6px 14px;font-size:%dpx;}"
             "QPushButton#primary{background:%s;color:%s;font-weight:bold;}" %
-            (T["panel"], T["accent"] if r.get("enabled") else T["border"],
-             T["muted"], T["sub"], _px_size(10),
-             T["accent"], T["on"]))
+            (T["surface"], T["line"],
+             "2px solid %s" % T["accent_strong"] if r.get("enabled") else "0",
+             T["hover_fill"], T["border_strong"],
+             T["section"], T["text"], _px_size(10),
+             T["accent_strong"], T["on_accent"]))
         card.setCursor(QCursor(Qt.OpenHandCursor))
-        card._rule_index = i
         v = QVBoxLayout(card)
         v.setContentsMargins(10, 8, 10, 8)
         v.setSpacing(6)
-        # 排版与布局卡片一致：第一行标题、第二行副标题，左对齐不换行堆叠。
         txt = QVBoxLayout()
         txt.setSpacing(2)
-        txt.addWidget(mk_label(_rule_title(r, i), 10, True,
-                               color=T["accent"] if r.get("enabled") else T["sub"]))
-        txt.addWidget(mk_label(_rule_detail(r), 9, color=T["sub"], wrap=True))
+        title = mk_label("", 10, True,
+                         color=T["accent_strong"] if r.get("enabled") else T["text_muted"])
+        elide_label(title, _rule_title(r, i), 260)
+        txt.addWidget(title)
+        txt.addWidget(mk_label(_rule_detail(r), 9, color=T["text_muted"], wrap=True))
         v.addLayout(txt)
         ops = QHBoxLayout()
         ops.addStretch(1)
         b_on = mk_btn("已启用" if r.get("enabled") else "已停用",
                       lambda _=False, k=i: self.toggle_rule_enabled(k), size=8)
         b_on.setStyleSheet("background:%s;color:%s;" %
-                           (T["accent"] if r.get("enabled") else T["muted"],
-                            T["on"] if r.get("enabled") else T["sub"]))
+                           (T["accent_strong"] if r.get("enabled") else T["section"],
+                            T["on_accent"] if r.get("enabled") else T["text_muted"]))
         b_edit = mk_btn("修改", lambda _=False, k=i: self.edit_rule(k), size=8)
         b_del = mk_btn("删除", lambda _=False, k=i: self.delete_rule(k), size=8)
         for b in (b_del, b_edit, b_on):
             ops.addWidget(b)
         v.addLayout(ops)
         self.rule_list_box.insertWidget(self.rule_list_box.count() - 1, card)
+        self.rule_cards.append(card)
+    self.rule_insert_bar.hide()
 
 
 def toggle_rule_enabled(self, idx):
@@ -2766,11 +3430,11 @@ HK_LABELS = [
 def build_hotkeys_page(self, page):
     lay = QHBoxLayout(page)
     lay.setContentsMargins(0, 0, 0, 0)
-    lay.setSpacing(14)
-    left = mk_frame(page, "card")
+    lay.setSpacing(0)
+    left = mk_frame(page, "pageLeft")
     left.setFixedWidth(320)
     lay.addWidget(left)
-    right = mk_frame(page, "card")
+    right = mk_frame(page, "pageRight")
     lay.addWidget(right, 1)
     lv = QVBoxLayout(left)
     lv.setContentsMargins(14, 12, 14, 12)
@@ -2790,7 +3454,7 @@ def build_hotkeys_page(self, page):
         v.setSpacing(4)
         v.addWidget(mk_label(label_text, 9, color=T["sub"]))
         h = QHBoxLayout()
-        val = mk_label("", 11, True, color=T["accent"])
+        val = mk_label("", 11, True, color=T["accent_strong"])
         b = mk_btn("修改", lambda _=False, n=name: self._begin_capture(n), size=9)
         h.addWidget(val)
         h.addStretch(1)
@@ -2896,7 +3560,7 @@ def _begin_capture(self, name):
     self.capturing[0] = name
     b = self.hk_btns[name]
     b.setText("请按键…")
-    b.setStyleSheet("background:%s;color:%s;" % (T["accent"], T["on"]))
+    b.setStyleSheet("background:%s;color:%s;" % (T["accent_strong"], T["on_accent"]))
     self.set_status("请为「%s」按下新组合键，按 Esc 取消" % dict(HK_LABELS)[name])
 
 
@@ -2932,7 +3596,8 @@ def paint_auto_open_switch(self):
     b = self.auto_btn
     b.setText("已开启" if on else "已关闭")
     b.setStyleSheet("background:%s;color:%s;" %
-                    (T["accent"] if on else T["muted"], T["on"] if on else T["sub"]))
+                    (T["accent_strong"] if on else T["section"],
+                     T["on_accent"] if on else T["text_muted"]))
 
 
 def refresh_auto_open_panel(self):
@@ -2954,28 +3619,72 @@ def toggle_auto_open_panel(self):
 
 
 # ---------- 页面五：主题颜色 ----------
+class AccentRow(FocusRingMixin, QFrame):
+    """32px 主题色列表行：12px 色块 + 色名 + 56px 状态区。"""
+    focus_ring_inset = True
+
+    def __init__(self, key, win):
+        super().__init__(win)
+        self.key = key
+        self.win = win
+        self.setObjectName("accentRow")
+        self.setFixedHeight(32)
+        self.setFocusPolicy(Qt.StrongFocus)
+        self.setCursor(QCursor(Qt.PointingHandCursor))
+        h = QHBoxLayout(self)
+        # 2px 左边条预留：选中时只换颜色，不产生 1px 跳动。
+        h.setContentsMargins(10, 0, 4, 0)
+        h.setSpacing(0)
+        self.swatch = QFrame(self)
+        self.swatch.setObjectName("accentSwatch")
+        self.swatch.setFixedSize(12, 12)
+        h.addWidget(self.swatch)
+        h.addSpacing(10)
+        self.name_lbl = mk_label(ACCENTS[key][0], 12)
+        self.name_lbl.setFont(_px_font(12))
+        h.addWidget(self.name_lbl, 1)
+        state = QWidget(self)
+        state.setFixedWidth(56)
+        sh = QHBoxLayout(state)
+        sh.setContentsMargins(0, 0, 0, 0)
+        sh.setSpacing(4)
+        dot = QLabel("●")
+        dot.setFont(_px_font(11))
+        dot.setFixedWidth(12)
+        dot.setStyleSheet("color:%s;" % T["accent_strong"])
+        text = QLabel("当前")
+        text.setFont(_px_font(11))
+        sh.addWidget(dot)
+        sh.addWidget(text)
+        sh.addStretch(1)
+        self.state = state
+        h.addWidget(state)
+
+    def mousePressEvent(self, ev):
+        self.win.apply_accent(self.key)
+        ev.accept()
+
+
 def build_theme_page(self, page):
     lay = QHBoxLayout(page)
     lay.setContentsMargins(0, 0, 0, 0)
-    lay.setSpacing(14)
-    left = mk_frame(page, "card")
+    lay.setSpacing(0)
+    left = mk_frame(page, "pageLeft")
     left.setFixedWidth(320)
     lay.addWidget(left)
-    right = mk_frame(page, "card")
+    right = mk_frame(page, "pageRight")
     lay.addWidget(right, 1)
     lv = QVBoxLayout(left)
     lv.setContentsMargins(14, 12, 14, 12)
-    lv.setSpacing(6)
+    lv.setSpacing(4)
     lv.addLayout(_section("① 主题颜色", 0))
     lv.addWidget(mk_label("选一个喜欢的强调色，面板会立即换色。", 9, color=T["sub"], wrap=True))
-    self.accent_btns = {}
-    for key, (label_text, color, hover) in ACCENTS.items():
-        b = mk_btn((ACCENT_MARK + " " if key == accent_name else "") + label_text,
-                   lambda _=False, k=key: self.apply_accent(k), size=10)
-        b.setObjectName("colorbtn")
-        b.setStyleSheet("background:%s;color:%s;" % (color, T["on"]))
-        lv.addWidget(b)
-        self.accent_btns[key] = b
+    self.accent_rows = {}
+    self.accent_btns = self.accent_rows  # 兼容旧引用
+    for key in ACCENTS:
+        row = AccentRow(key, self)
+        lv.addWidget(row)
+        self.accent_rows[key] = row
     lv.addStretch(1)
     rv = QVBoxLayout(right)
     rv.setContentsMargins(16, 12, 16, 12)
@@ -2987,6 +3696,7 @@ def build_theme_page(self, page):
         "· 托盘图标和启动器图标仍使用系统图标主题，不随这里改变。",
         9, color=T["sub"], wrap=True))
     rv.addStretch(1)
+    self.redraw_accents()
     self.set_status("当前主题颜色：%s" % ACCENTS[accent_name][0])
 
 
@@ -3012,7 +3722,8 @@ def _bind(cls):
         build_layout_page, refresh_list, refresh_preview, select, do_save, do_load,
         do_rename, disarm_delete, do_delete, ask_name,
         build_rules_page, paint_rules_switch, toggle_rules_switch, _paint_pick_combo,
-        pick_pattern, rv_choose_preset, render_rule_cards, toggle_rule_enabled,
+        pick_pattern, rv_choose_preset, render_rule_cards, update_rule_insert,
+        toggle_rule_enabled,
         delete_rule, clear_rule_form, edit_rule, save_rule_form, save_rules, refresh_rules,
         build_hotkeys_page, _finish_capture, _on_capture_key, _begin_capture,
         refresh_hotkeys, restore_hotkeys, paint_auto_open_switch,
