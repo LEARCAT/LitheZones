@@ -1375,13 +1375,8 @@ class PanelWindow(QWidget):
         tinfo.addWidget(self.page_sub)
         tinfo.addStretch(1)
         th.addLayout(tinfo, 1)
-        for text, slot in (("−", self.minimize_panel), ("□", self._toggle_max),
-                           ("×", self.close_panel)):
-            wc = QPushButton(text, topbar)
-            wc.setObjectName("winCtrl")
-            wc.setCursor(QCursor(Qt.PointingHandCursor))
-            wc.clicked.connect(slot)
-            th.addWidget(wc)
+        # 窗口控制统一交给系统标题栏右上角的最小化/关闭按钮，
+        # 页面顶栏不再重复放一组自定义按钮。
         rightcol.addWidget(topbar)
 
         # 内容区：五个页面
@@ -1432,13 +1427,6 @@ class PanelWindow(QWidget):
         self._ctrl_timer.timeout.connect(self._poll_ctrl)
         self._ctrl_timer.start(120)
         self._refresher = threading.Thread(target=self._refresh_worker, daemon=True)
-
-    def _toggle_max(self):
-        # 面板为固定尺寸工具窗，□ 仅作视觉占位；双击顶栏可切换最大化。
-        if self.isMaximized():
-            self.showNormal()
-        else:
-            self.showMaximized()
 
     # ---- 通用 ----
     def set_status(self, text, warn=False):
@@ -1654,7 +1642,7 @@ class PanelWindow(QWidget):
 
     def keyPressEvent(self, ev):
         # 快捷键捕获模式：把按键转成 Rust 认识的组合串。
-        if getattr(self, "capturing", [None]) and self.capturing[0] is not None:
+        if getattr(self, "capturing", None) and self.capturing[0] is not None:
             self._on_capture_key(ev)
             return
         if ev.key() == Qt.Key_Escape:
@@ -2353,15 +2341,13 @@ def build_layout_page(self, page):
     self.preview_lbl.setAlignment(Qt.AlignCenter)
     rv.addWidget(self.preview_lbl)
     rv.addStretch(1)
-    tip = mk_frame(right, "card")
-    tv = QVBoxLayout(tip)
-    tv.setContentsMargins(12, 10, 12, 10)
-    tv.addWidget(make_section_bar("操作提示", "04"))
-    tv.addWidget(mk_label(
+    # 与「自动布局」页的④说明同款：不套独立卡片，直接平铺在右栏，
+    # 让标题横线贯通整行，五个页内栏目样式保持一致。
+    rv.addLayout(_section("④ 操作提示", 8))
+    rv.addWidget(mk_label(
         "· 保存：记录当前所有窗口的位置与大小\n"
         "· 加载：按当前屏幕比例恢复窗口落位\n"
         "· 删除：需连续点击两次确认，避免误删", 9, color=T["sub"], wrap=True))
-    rv.addWidget(tip)
     self.del_armed = [False, -1]
     self.del_timer = QTimer(self)
     self.del_timer.setSingleShot(True)
