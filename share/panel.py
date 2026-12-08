@@ -869,14 +869,15 @@ def tile_size():
 
 
 def render_tile(slug, active):
-    """布局卡内部图示：透明底 + 蓝色块 + 白色分区线，坐标取程序 SLOTS。"""
+    """布局卡内部图示：透明底 + 主题色块 + 白色分区线，坐标取程序 SLOTS。"""
     s = 3
     tw, th = tile_size()
     W, H = tw * s, th * s
     im = Image.new("RGBA", (W, H), (0, 0, 0, 0))
     d = ImageDraw.Draw(im)
     p = lambda v: int(v * s)
-    fill = T["accent_strong"] if active else "#3b82f6"
+    # 选中用深色阶、未选中用标准色阶，切换主题时两者都跟随当前 accent。
+    fill = T["accent_strong"] if active else T["accent"]
     sep = "#ffffff"
     # 图示只占上部 78%，底部留透明缓冲，避免与下方名称文字贴压重叠
     bx0, by0, bx1, by1 = p(1), p(1), W - p(1), int(H * 0.78)
@@ -889,12 +890,12 @@ def render_tile(slug, active):
 
 
 def render_logo():
-    """启动器同款：#2f6fed 圆角蓝底 + 四个白色空心描边方块。"""
+    """面板品牌标识：当前主题强调色圆角底 + 四个白色空心描边方块。"""
     s = 3
     im = Image.new("RGBA", (34 * s, 34 * s), (0, 0, 0, 0))
     d = ImageDraw.Draw(im)
     p = lambda v: int(v * s)
-    rounded(d, (0, 0, 34 * s - 1, 34 * s - 1), p(7), fill="#2f6fed")
+    rounded(d, (0, 0, 34 * s - 1, 34 * s - 1), p(7), fill=T["accent"])
     for x, y in ((6, 6), (18, 6), (6, 18), (18, 18)):
         d.rectangle((p(x), p(y), p(x + 10), p(y + 10)), outline="#ffffff", width=p(2))
     return im.resize((34, 34), RESAMPLE)
@@ -1302,9 +1303,10 @@ class PanelWindow(QWidget):
         brand.setFixedHeight(_px_size(62))  # 64px：容纳品牌两行文字，与 topbar 同高横线对齐
         bh = QHBoxLayout(brand)
         bh.setContentsMargins(_px_size(14), 0, _px_size(12), 0)
-        bh.setSpacing(_px_size(8))
+        bh.setSpacing(_px_size(4))  # logo 与品牌文字贴合一些，避免中间空白过大
         self.logo_lbl = QLabel(brand)
         self.logo_lbl.setPixmap(qpix(render_logo()))
+        self.logo_lbl.setFixedSize(34, 34)
         bh.addWidget(self.logo_lbl)
         btxt = QVBoxLayout()
         btxt.setSpacing(0)
@@ -1320,6 +1322,7 @@ class PanelWindow(QWidget):
         btxt.addWidget(bn)
         btxt.addWidget(bs)
         bh.addLayout(btxt)
+        bh.addStretch(1)  # 剩余宽度交给尾部弹簧，logo 不再被拉伸出透明留白
         sv.addWidget(brand)
 
         self.tab_group = QButtonGroup(self)
