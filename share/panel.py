@@ -144,8 +144,9 @@ SYS_COMPACT_SIZE = float(_FCFG.get("compact") or 9.0)
 FONT_SCALE = SYS_FONT_SIZE / 10.5
 FONT_FILE = _FCFG.get("regular") or ""
 FONT_BOLD_FILE = _FCFG.get("bold") or FONT_FILE
+_FIELD_H = 28  # 输入框/选择类控件的统一高度，按钮与文本框对齐时用
 _PIL_FONTS = {}
-# 屏幕尺寸默认值；主窗口初始化后改写为真实 availableGeometry。
+# 屏幕尺寸默认值；主窗口初始化后改写为真实 availableGeometry.
 SW, SH = 1920, 1080
 
 
@@ -170,6 +171,11 @@ def qf(size, bold=False):
 def title_font_px(size=10):
     """栏目标题（QFont 点号渲染）对应的像素号，供 QSS 按钮字号对齐。"""
     return QFontInfo(qf(size, True)).pixelSize()
+
+
+def heading_font_px():
+    """顶栏标题/左侧导航/底部主按钮的专用字号：比栏目标题小一档。"""
+    return max(13, title_font_px(10) - 2)
 
 
 def pf(size, bold=False, scale=1):
@@ -709,10 +715,10 @@ CARD_GAP = 12
 def choose_grid(n, cols, rows, avail_w=728, avail_h=470):
     cols = max(1, min(10, cols))
     rows = max(1, min(10, rows))
-    # 卡片宽度预留一个固定间距，保证每行 cols 张卡片按固定 gap 靠左排仍放得下。
-    cell_w = max(74, int(avail_w / cols))
+    # 排满一行时，cols 张卡片加 (cols-1) 个间距正好铺满可用宽度，
+    # 让卡片两端与上方栏目横线两端对齐；不足一行时仍靠左排、右端留白。
     cell_h = max(86, int(avail_h / rows))
-    card_w = max(62, cell_w - CARD_GAP)
+    card_w = max(62, int((avail_w - (cols - 1) * CARD_GAP) / cols))
     card_h = max(86, cell_h - 12)
     tw = max(50, card_w - 14)
     th = max(40, min(int(tw * 0.55), card_h - 54))
@@ -936,7 +942,7 @@ QLabel#brandSub { color:{{text_muted}}; font-family:'{{fam}}'; font-size:9px; }
 QLabel#navGroup { color:{{text_muted}}; font-family:'{{fam}}'; font-size:9px; font-weight:bold; }
 QPushButton#nav { background:transparent; color:{{text_muted}}; border:0;
   border-left:3px solid transparent; text-align:left; padding:0 10px 0 12px;
-  font-family:'{{fam}}'; font-size:{{body}}px; }
+  font-family:'{{fam}}'; font-size:{{heading}}px; }
 QPushButton#nav:hover { background:{{hover_fill}}; color:{{text}}; }
 QPushButton#nav:checked { background:{{selected_fill}}; color:{{accent_strong}};
   border-left:3px solid {{accent_strong}}; font-weight:bold; }
@@ -947,7 +953,7 @@ QPushButton#nav:checked:focus { background:{{selected_fill}}; color:{{accent_str
 QLabel#sideFoot { color:{{text_muted}}; font-family:'{{fam}}'; font-size:9px; }
 QLabel#statusFoot { color:{{text_muted}}; font-family:'{{fam}}'; font-size:9px; }
 QFrame#topbar { background:{{surface}}; border:0; border-bottom:1px solid {{line}}; }
-QLabel#pageTitle { color:{{text}}; font-family:'{{fam}}'; font-size:16px; font-weight:bold; }
+QLabel#pageTitle { color:{{text}}; font-family:'{{fam}}'; font-size:{{heading}}px; font-weight:bold; }
 QLabel#pageSub { color:{{text_muted}}; font-family:'{{fam}}'; font-size:10px; }
 QPushButton#winCtrl { background:{{surface}}; color:{{text_muted}}; border:1px solid {{line}};
   border-radius:4px; padding:0; font-size:12px; min-width:24px; max-width:24px;
@@ -1023,7 +1029,9 @@ def _ensure_qss_cache():
     r = _px_size(9)
     btn = _px_size(10)
     body = title_font_px(10)
-    common = dict(fam=QSS_FONT_FAMILY, r=r, btn=btn, body=body, small=max(11, r - 1))
+    heading = heading_font_px()
+    common = dict(fam=QSS_FONT_FAMILY, r=r, btn=btn, body=body, heading=heading,
+                  small=max(11, r - 1))
     for accent_key, mode in ACCENT_TOKENS:
         t = tokens_for(mode, accent_key)
         values = {k: t[k] for k in ("bg", "surface", "line", "section", "surface2", "text",
@@ -1436,8 +1444,8 @@ class PanelWindow(QWidget):
     def _footer_button(self, tab, text, slot, primary=False):
         b = mk_btn(text, slot, primary=primary, size=10)
         # QSS 的 QPushButton font-size 会覆盖 setFont；按钮专属内联样式把字号
-        # 对齐到栏目标题的实际像素大小，其它外观仍走 QSS。
-        b.setStyleSheet("font-size:%dpx;" % title_font_px(10))
+        # 对齐到顶栏标题/左侧导航的字号，其它外观仍走 QSS。
+        b.setStyleSheet("font-size:%dpx;" % heading_font_px())
         b.setFixedHeight(36)
         self.footer_btns[tab][1].addWidget(b)
         return b
@@ -1859,6 +1867,10 @@ def build_window_page(self, page):
     self.mode_btn = mk_btn("列表模式" if not list_mode else "微缩图模式",
                            self.toggle_list_mode, size=9)
     ctrl.addWidget(self.mode_btn)
+    # 与规则表单输入框同高，避免 QSS padding 把这排控件撑得比文本框高一圈。
+    for b in (self.col_minus, self.col_plus, self.row_minus, self.row_plus,
+              self.sort_btn, self.mode_btn):
+        b.setFixedHeight(_FIELD_H)
     self.counter = mk_label("", 9, True, color=T["accent_strong"])
     rv.addWidget(make_section_bar("选择窗口", "03", self.counter))
     head.addLayout(ctrl)
@@ -1874,7 +1886,7 @@ def build_window_page(self, page):
     # 窗口区与左侧布局选择保持同一底色，不另铺灰底。
     self.win_inner.setStyleSheet("background:%s;" % T["panel"])
     self.win_grid = QVBoxLayout(self.win_inner)
-    self.win_grid.setContentsMargins(2, 2, 8, 2)
+    self.win_grid.setContentsMargins(0, 2, 0, 2)
     self.win_grid.setSpacing(10)
     self.win_scroll.setWidget(self.win_inner)
     self.win_scroll.viewport().setStyleSheet("background:%s;" % T["panel"])
@@ -1923,7 +1935,7 @@ def render_tiles(self):
 def render_win_cards(self):
     global COLS, TW, TH, CARD_W, CARD_H
     aw = max(600, self.win_scroll.viewport().width())
-    COLS, TW, TH, CARD_W, CARD_H = choose_grid(len(entries), grid_cols, grid_rows, aw - 8, 470)
+    COLS, TW, TH, CARD_W, CARD_H = choose_grid(len(entries), grid_cols, grid_rows, aw, 470)
     self._card_cache.clear()
     # 旧卡片挂在嵌套行布局里，逐层释放，避免残留影响排版。
     while self.win_grid.count():
@@ -2326,8 +2338,8 @@ def build_layout_page(self, page):
     row = QHBoxLayout()
     row.setSpacing(8)
     self.name_edit = QLineEdit("布局 %d" % (len(items) + 1))
-    # 输入框与规则表单同宽，不再铺满整行。
-    self.name_edit.setFixedWidth(208)
+    # 输入框与规则表单、改名对话框统一高度 28px，不再铺满整行。
+    self.name_edit.setFixedSize(208, 28)
     row.addWidget(self.name_edit)
     # 与卡片内「加载布局」同款：small 号青底白字、不加粗。
     save_b = mk_btn("保存", lambda: self.do_save(), size=8, bold=False)
@@ -2577,6 +2589,7 @@ def ask_name(self, title, initial):
     v.setSpacing(10)
     v.addWidget(mk_label(title, 11, True))
     edit = QLineEdit(initial)
+    edit.setFixedHeight(28)
     v.addWidget(edit)
     btns = QHBoxLayout()
     btns.addStretch(1)
@@ -2643,6 +2656,7 @@ def build_rules_page(self, page):
     hl.setContentsMargins(12, 10, 12, 10)
     hl.addWidget(mk_label("开启后，新窗口出现时按规则自动落位", 9, color=T["sub"], wrap=True), 1)
     self.rules_switch_btn = mk_btn("已关闭", lambda: self.toggle_rules_switch(), size=9)
+    self.rules_switch_btn.setFixedHeight(_FIELD_H)
     hl.addWidget(self.rules_switch_btn)
     lv.addWidget(sc)
     lv.addLayout(_section("② 规则列表", 6))
@@ -2702,7 +2716,7 @@ def build_rules_page(self, page):
     self.pick_combo.clicked.connect(self.pick_pattern)
     self.pick_combo.setStyleSheet(
         "QPushButton{background:%s;color:%s;border:1px solid %s;border-radius:0;"
-        "text-align:left;padding:0 10px;}" % (T["tile"], T["text"], T["border"]))
+        "text-align:left;padding:0 10px;}" % (T["tile"], T["text"], T["border_strong"]))
     form.addWidget(mk_label("手动选择", 9, color=T["sub"]), r, 0)
     form.addWidget(self.pick_combo, r, 1); r += 1
     # 与规则卡片「已启用」同款：small 号青底白字、不加粗、靠右、更短。
@@ -3445,6 +3459,7 @@ def build_hotkeys_page(self, page):
         h = QHBoxLayout()
         val = mk_label("", 11, True, color=T["accent_strong"])
         b = mk_btn("修改", lambda _=False, n=name: self._begin_capture(n), size=9)
+        b.setFixedHeight(_FIELD_H)
         h.addWidget(val)
         h.addStretch(1)
         h.addWidget(b)
@@ -3463,6 +3478,7 @@ def build_hotkeys_page(self, page):
                             8, color=T["sub"]))
     ah.addLayout(info, 1)
     self.auto_btn = mk_btn("已关闭", lambda: self.toggle_auto_open_panel(), size=9)
+    self.auto_btn.setFixedHeight(_FIELD_H)
     ah.addWidget(self.auto_btn)
     lv.addWidget(ac)
     lv.addStretch(1)
@@ -3515,7 +3531,7 @@ def _finish_capture(self, name, binding, cancel=False):
     b = self.hk_btns[name]
     b.setText("修改")
     b.setStyleSheet("background:transparent;color:%s;border:1px solid %s;" %
-                    (T["sub"], T["border"]))
+                    (T["sub"], T["border_strong"]))
     if cancel:
         self.set_status("已取消修改「%s」" % dict(HK_LABELS)[name])
         return
