@@ -42,6 +42,10 @@
 
 ![主题颜色](screenshots/theme-colors.png)
 
+**关于软件**（版本信息、项目主页与源码仓库链接、许可与声明）：
+
+![关于软件](screenshots/about-software.png)
+
 ## 安装
 
 图形方式：双击 `lithezones_0.7.04_amd64.deb`，用系统安装器安装。
