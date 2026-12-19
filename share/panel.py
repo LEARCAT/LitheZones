@@ -233,6 +233,7 @@ ACCENTS = {
     "rose": ("玫红", "#d81b60", "#b81550"),
     "amber": ("琥珀", "#b7791f", "#9c6415"),
     "slate": ("石墨", "#5b6573", "#4a535f"),
+    "inkblack": ("墨黑", "#2f353c", "#1e2228"),
 }
 # 当前色调用实心圆点标记，比勾号更正式、也更贴合色板语义。
 ACCENT_MARK = "●"
@@ -281,6 +282,8 @@ ACCENT_TOKENS = {
                              accent_line="#e9d7bc", on_accent="#E6EBF0"),
     ("slate", "light"): dict(accent="#5b6573", accent_strong="#57616e", accent_soft="#ececef",
                              accent_line="#ced1d5", on_accent="#E6EBF0"),
+    ("inkblack", "light"): dict(accent="#2f353c", accent_strong="#2f353c", accent_soft="#e8eaec",
+                                accent_line="#c6cad0", on_accent="#E6EBF0"),
     ("blue", "dark"): dict(accent="#2d7ff9", accent_strong="#6e9fe7", accent_soft="#2c75e1",
                            accent_line="#587cb1", on_accent="#0F1419"),
     ("green", "dark"): dict(accent="#00a870", accent_strong="#1db280", accent_soft="#049969",
@@ -303,6 +306,8 @@ ACCENT_TOKENS = {
                             accent_line="#a07028", on_accent="#0F1419"),
     ("slate", "dark"): dict(accent="#5b6573", accent_strong="#949daa", accent_soft="#545e6b",
                             accent_line="#727b86", on_accent="#0F1419"),
+    ("inkblack", "dark"): dict(accent="#2f353c", accent_strong="#788593", accent_soft="#3d454e",
+                               accent_line="#5a646f", on_accent="#0F1419"),
 }
 
 
@@ -517,7 +522,7 @@ items = []
 for arg in sys.argv[1:]:
     if arg.startswith("--tab="):
         _t = arg.split("=", 1)[1]
-        initial_tab = _t if _t in ("window", "layout", "rules", "hotkeys", "theme") else "window"
+        initial_tab = _t if _t in ("window", "layout", "rules", "hotkeys", "theme", "about") else "window"
     elif arg.startswith("--layout="):
         layout_slug = arg.split("=", 1)[1]
     elif arg.startswith("--theme="):
@@ -1270,7 +1275,7 @@ def make_section_bar(title, number=None, trailing=None):
 class PanelWindow(QWidget):
     TAB_LABELS = [("window", "窗口排列"), ("layout", "布局管理"),
                   ("rules", "自动布局"), ("hotkeys", "功能设置"),
-                  ("theme", "主题颜色")]
+                  ("theme", "主题颜色"), ("about", "关于软件")]
 
     def __init__(self):
         super().__init__()
@@ -1339,8 +1344,8 @@ class PanelWindow(QWidget):
         nav = QVBoxLayout()
         nav.setContentsMargins(_px_size(8), _px_size(12), _px_size(8), 0)
         nav.setSpacing(_px_size(3))
-        # 分组标签已去掉，五项统一间距，不再在分组处额外加空白。
-        for key in ("window", "layout", "rules", "hotkeys", "theme"):
+        # 分组标签已去掉，各项统一间距，不再在分组处额外加空白。
+        for key in [k for k, _ in self.TAB_LABELS]:
             label = dict(self.TAB_LABELS)[key]
             b = TabButton(label)
             b.setObjectName("nav")
@@ -1504,7 +1509,8 @@ class PanelWindow(QWidget):
             "layout": "保存整套窗口布局，随时一键恢复",
             "rules": "按规则让指定程序自动归位",
             "hotkeys": "快捷键与启动行为",
-            "theme": "11 种强调色，即时生效",
+            "theme": "12 种强调色，即时生效",
+            "about": "版本、版权与开源许可",
         }.get(key, ""))
         for k, (box_w, _) in self.footer_btns.items():
             box_w.setVisible(k == key)
@@ -1560,7 +1566,8 @@ class PanelWindow(QWidget):
         self.redraw_logo()
         self.redraw_accents()
         for fn in ("refresh_win", "refresh_list", "render_rule_cards",
-                   "paint_rules_switch", "refresh_hotkeys", "paint_auto_open_switch"):
+                   "paint_rules_switch", "refresh_hotkeys", "paint_auto_open_switch",
+                   "refresh_about"):
             f = getattr(self, fn, None)
             if f:
                 try:
@@ -3705,6 +3712,108 @@ def build_theme_page(self, page):
     self.set_status("当前主题颜色：%s" % ACCENTS[accent_name][0])
 
 
+# ---------- 页面六：关于软件 ----------
+ABOUT_LOGO_PX = 40  # 关于页品牌图标边长，构建与换主题重绘共用
+ABOUT_LINKS = [
+    ("项目主页", "https://lithesoft.funirst.com"),
+    ("Gitee 源码", "https://gitee.com/learcat/lithezones"),
+    ("GitHub 源码", "https://github.com/LEARCAT/LitheZones"),
+]
+
+
+def _about_logo_pixmap():
+    """渲染主题色品牌图标为关于页所用尺寸，构建与换主题共用。"""
+    return qpix(render_logo().resize((ABOUT_LOGO_PX, ABOUT_LOGO_PX), RESAMPLE))
+
+
+def _about_link_html(url):
+    """网址富文本：无下划线，颜色跟随当前主题强调色。"""
+    return ('<a href="%s" style="text-decoration:none;color:%s;">%s</a>'
+            % (url, T["accent_strong"], url))
+
+
+def build_about_page(self, page):
+    lay = QHBoxLayout(page)
+    lay.setContentsMargins(0, 0, 0, 0)
+    lay.setSpacing(0)
+    left = mk_frame(page, "pageLeft")
+    left.setFixedWidth(320)
+    lay.addWidget(left)
+    right = mk_frame(page, "pageRight")
+    lay.addWidget(right, 1)
+
+    lv = QVBoxLayout(left)
+    lv.setContentsMargins(14, 12, 14, 12)
+    lv.setSpacing(6)
+    lv.addLayout(_section("① 软件信息", 0))
+    info = mk_frame(left, "softcard")
+    iv = QVBoxLayout(info)
+    iv.setContentsMargins(14, 10, 14, 10)
+    iv.setSpacing(2)
+    self.about_logo = QLabel(info)
+    self.about_logo.setPixmap(_about_logo_pixmap())
+    self.about_logo.setFixedSize(ABOUT_LOGO_PX, ABOUT_LOGO_PX)
+    iv.addWidget(self.about_logo, alignment=Qt.AlignHCenter)
+    iv.addWidget(mk_label("轻格分窗", 12, True, color=T["text"]),
+                 alignment=Qt.AlignHCenter)
+    iv.addWidget(mk_label("LITHEZONES", 9, color=T["text_muted"]),
+                 alignment=Qt.AlignHCenter)
+    ver = mk_label("版本 v%s" % version, 10, True, color=T["accent_strong"])
+    ver.setAlignment(Qt.AlignHCenter)
+    iv.addWidget(ver)
+    lv.addWidget(info)
+
+    lv.addLayout(_section("② 版权与作者", 10))
+    cr = mk_frame(left, "softcard")
+    cv = QVBoxLayout(cr)
+    cv.setContentsMargins(12, 10, 12, 10)
+    cv.setSpacing(4)
+    cv.addWidget(mk_label("版权 © 2026 LitheSoft", 9, color=T["sub"], wrap=True))
+    cv.addWidget(mk_label("作者：LEARCAT", 9, color=T["sub"], wrap=True))
+    lv.addWidget(cr)
+    lv.addStretch(1)
+
+    rv = QVBoxLayout(right)
+    rv.setContentsMargins(16, 12, 16, 12)
+    rv.addLayout(_section("③ 项目资源", 0))
+    self.about_link_labels = []
+    for label_text, url in ABOUT_LINKS:
+        row = mk_frame(right, "softcard")
+        rh = QHBoxLayout(row)
+        rh.setContentsMargins(12, 8, 12, 8)
+        rh.setSpacing(8)
+        rh.addWidget(mk_label(label_text, 9, color=T["sub"]))
+        lk = QLabel()
+        lk.setObjectName("aboutLink")
+        lk.setFont(qf(9))
+        lk.setText(_about_link_html(url))
+        lk.setOpenExternalLinks(True)
+        lk.setCursor(QCursor(Qt.PointingHandCursor))
+        lk.setProperty("about_url", url)
+        rh.addWidget(lk, 1)
+        rv.addWidget(row)
+        self.about_link_labels.append(lk)
+
+    rv.addLayout(_section("④ 许可与声明", 10))
+    rv.addWidget(mk_label(
+        "许可证：GPL-3.0-or-later\n"
+        "本程序基于 Rust、PyQt5 与 X11 窗口管理接口开发。\n"
+        "开源免费，欢迎自由使用、学习与分发。\n"
+        "本软件不提供任何担保，使用风险由使用者自行承担。",
+        9, color=T["sub"], wrap=True))
+    rv.addStretch(1)
+
+
+def refresh_about(self):
+    """换主题时重绘 logo 与网址颜色，使「关于软件」页跟随主题。"""
+    if hasattr(self, "about_logo"):
+        self.about_logo.setPixmap(_about_logo_pixmap())
+    for lk in getattr(self, "about_link_labels", []):
+        url = lk.property("about_url")
+        if url:
+            lk.setText(_about_link_html(url))
+
+
 # ---------- 轻量变量容器（规则页预设值用） ----------
 class QVar:
     def __init__(self, value):
@@ -3733,7 +3842,7 @@ def _bind(cls):
         build_hotkeys_page, _finish_capture, _on_capture_key, _begin_capture,
         refresh_hotkeys, restore_hotkeys, paint_auto_open_switch,
         refresh_auto_open_panel, toggle_auto_open_panel,
-        build_theme_page,
+        build_theme_page, build_about_page, refresh_about,
     ]
     # 主窗口类里已定义的占位方法会被同名函数覆盖，确保各页实现生效。
     for fn in methods:
