@@ -24,27 +24,27 @@
 
 **窗口排列**（十一种预设布局与自由排列、窗口缩略图/列表、按点击顺序分格）：
 
-![窗口排列](screenshots/window-arrange.png)
+![窗口排列](screenshots/window-arrange.jpg)
 
 **布局管理**（保存、加载、重命名布局快照）：
 
-![布局管理](screenshots/layout-manage.png)
+![布局管理](screenshots/layout-manage.jpg)
 
 **自动布局**（按标题/类名/进程名设规则、优先级拖动、区域画布点选）：
 
-![自动布局](screenshots/auto-layout.png)
+![自动布局](screenshots/auto-layout.jpg)
 
 **功能设置**（快捷键 Alt+1/2/3/4 改键与恢复默认、自动弹出面板开关）：
 
-![功能设置](screenshots/function-settings.png)
+![功能设置](screenshots/function-settings.jpg)
 
 **主题颜色**（12 种强调色即时生效）：
 
-![主题颜色](screenshots/theme-colors.png)
+![主题颜色](screenshots/theme-colors.jpg)
 
 **关于软件**（版本信息、项目主页与源码仓库链接、许可与声明）：
 
-![关于软件](screenshots/about-software.png)
+![关于软件](screenshots/about-software.jpg)
 
 ## 安装
 
