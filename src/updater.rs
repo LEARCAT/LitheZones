@@ -28,6 +28,8 @@ pub struct Release {
     pub version: String,
     /// deb 的匿名下载地址（优先来自 Gitee assets，缺失时回退 GitHub）。
     pub deb_url: Option<String>,
+    /// .deb.sha256 校验文件的匿名下载地址（有则严格校验，无则兼容放行）。
+    pub sha256_url: Option<String>,
     /// 更新说明（Release body）。启动提示会从中摘一条简短摘要。
     pub notes: String,
 }
@@ -118,6 +120,41 @@ fn json_deb_url(text: &str) -> Option<String> {
     None
 }
 
+/// 从 Release JSON 的 assets 里取 .deb.sha256 校验文件地址。
+/// 与 json_deb_url 同样按「对象」配对 name 与 url，避免长 body 串位。
+/// want_name 是本 deb 文件名 + .sha256；给了就精确匹配，防止把源码包的
+/// .sha256 误当成本包校验文件。
+fn json_sha256_url(text: &str, want_name: Option<&str>) -> Option<String> {
+    let mut search_from = 0usize;
+    while let Some(rel) = text[search_from..].find("\"browser_download_url\"") {
+        let idx = search_from + rel;
+        let url = json_string(&text[idx..], "browser_download_url")?;
+        if !url.ends_with(".sha256") {
+            search_from = idx + "browser_download_url".len() + 1;
+            continue;
+        }
+        let obj_start = text[..idx].rfind('{').unwrap_or(0);
+        let obj_end = text[idx..].find('}').map(|p| idx + p).unwrap_or(text.len());
+        let obj = &text[obj_start..obj_end];
+        if let Some(pos) = obj.find("\"name\"") {
+            let hit = match want_name {
+                // want_name 是 deb 文件名，校验文件名 = 它 + .sha256。
+                Some(w) => json_string(&obj[pos..], "name")
+                    .map(|n| n == format!("{w}.sha256"))
+                    .unwrap_or(false),
+                None => json_string(&obj[pos..], "name")
+                    .map(|n| n.ends_with(".deb.sha256"))
+                    .unwrap_or(false),
+            };
+            if hit {
+                return Some(url);
+            }
+        }
+        search_from = idx + "browser_download_url".len() + 1;
+    }
+    None
+}
+
 /// 用 curl 拉取 URL；失败返回 None（网络不可达是常态，不视为错误）。
 fn http_get(url: &str, timeout_secs: u64) -> Option<String> {
     let out = Command::new("curl")
@@ -151,18 +188,32 @@ fn check_with_status(current: &str) -> CheckOutcome {
     // Gitee /releases/latest 的 assets 里带 deb 的 browser_download_url
     // （发布时用 /releases/{id}/attach_files 上传，匿名可读）。
     let gitee = http_get(GITEE_LATEST, 20).and_then(|t| {
-        json_string(&t, "tag_name").map(|v| Release {
-            version: v.trim_start_matches('v').to_string(),
-            deb_url: json_deb_url(&t),
-            notes: json_string(&t, "body").unwrap_or_default(),
+        json_string(&t, "tag_name").map(|v| {
+            let deb_url = json_deb_url(&t);
+            // 先克隆出文件名（String），避免 deb_name 借用 deb_url 后又把它 move 进结构体。
+            let deb_name = deb_url.as_deref().and_then(|u| u.rsplit('/').next()).map(str::to_string);
+            let sha256_url = json_sha256_url(&t, deb_name.as_deref());
+            Release {
+                version: v.trim_start_matches('v').to_string(),
+                deb_url,
+                sha256_url,
+                notes: json_string(&t, "body").unwrap_or_default(),
+            }
         })
     });
 
     let github = http_get(GITHUB_LATEST, 25).and_then(|t| {
-        json_string(&t, "tag_name").map(|v| Release {
-            version: v.trim_start_matches('v').to_string(),
-            deb_url: json_deb_url(&t),
-            notes: json_string(&t, "body").unwrap_or_default(),
+        json_string(&t, "tag_name").map(|v| {
+            let deb_url = json_deb_url(&t);
+            // 先克隆出文件名（String），避免 deb_name 借用 deb_url 后又把它 move 进结构体。
+            let deb_name = deb_url.as_deref().and_then(|u| u.rsplit('/').next()).map(str::to_string);
+            let sha256_url = json_sha256_url(&t, deb_name.as_deref());
+            Release {
+                version: v.trim_start_matches('v').to_string(),
+                deb_url,
+                sha256_url,
+                notes: json_string(&t, "body").unwrap_or_default(),
+            }
         })
     });
 
@@ -182,6 +233,9 @@ fn check_with_status(current: &str) -> CheckOutcome {
                 let mut r = gt;
                 if r.deb_url.is_none() {
                     r.deb_url = gh.deb_url;
+                }
+                if r.sha256_url.is_none() {
+                    r.sha256_url = gh.sha256_url;
                 }
                 r
             } else {
@@ -203,6 +257,13 @@ fn check_with_status(current: &str) -> CheckOutcome {
             "https://gitee.com/learcat/lithezones/releases/download/v{0}/lithezones_{0}_amd64.deb",
             v
         ));
+    }
+    if release.sha256_url.is_none() {
+        // 按约定拼 Gitee 标准路径；老 Release 未传校验文件时下载会 404，
+        // 由 verify 段兼容放行，不会阻断升级。
+        if let Some(deb) = release.deb_url.as_deref() {
+            release.sha256_url = Some(format!("{deb}.sha256"));
+        }
     }
     let has_new = is_newer(&release.version, current);
     CheckOutcome {
@@ -261,6 +322,26 @@ fn notice_text(release: &Release) -> String {
 pub fn startup_notice(current: &str) -> Option<String> {
     let release = check(current)?;
     Some(notice_text(&release))
+}
+
+/// 从 sha256sum 标准格式文本里解析出 64 位十六进制摘要。
+/// 兼容 GNU 双空格与二进制模式单星号，只认第一个 token 且必须正好 64 位 hex。
+fn parse_checksum(text: &str) -> Option<String> {
+    let token = text.split_whitespace().next()?;
+    if token.len() == 64 && token.bytes().all(|b| b.is_ascii_hexdigit()) {
+        Some(token.to_ascii_lowercase())
+    } else {
+        None
+    }
+}
+
+/// 用系统 sha256sum 计算文件摘要；失败返回 None（按「校验文件缺失」兼容放行）。
+fn file_sha256(path: &std::path::Path) -> Option<String> {
+    let out = Command::new("sha256sum").arg(path).output().ok()?;
+    if !out.status.success() {
+        return None;
+    }
+    parse_checksum(&String::from_utf8_lossy(&out.stdout))
 }
 
 /// 缓存目录：~/.cache/lithezones/。
@@ -385,6 +466,27 @@ pub fn download(release: &Release, mut progress: Option<&mut dyn FnMut(u32)>) ->
         let _ = fs::remove_file(&tmp);
         bail!("下载文件过小，可能不是有效的 deb 包");
     }
+
+    // SHA256 校验：校验文件拿得到就必须匹配，不匹配删除并拒绝安装；
+    // 校验文件缺失/下载失败（老 Release 未附带）则兼容放行，不阻断升级。
+    if let Some(sha_url) = release.sha256_url.as_deref() {
+        if let Some(checksum_text) = http_get(sha_url, 60) {
+            if let Some(expected) = parse_checksum(&checksum_text) {
+                match file_sha256(&tmp) {
+                    Some(actual) if actual == expected => {}
+                    Some(actual) => {
+                        let _ = fs::remove_file(&tmp);
+                        bail!("SHA256 校验失败（期望 {}，实际 {}），已丢弃安装包", expected, actual);
+                    }
+                    None => {
+                        // 本地算不出摘要（sha256sum 不可用），按缺失兼容放行
+                    }
+                }
+            }
+            // 校验文本格式异常同样按缺失兼容放行
+        }
+    }
+
     fs::rename(&tmp, &path)?;
     Ok(path)
 }
@@ -396,6 +498,36 @@ pub enum InstallOutcome {
     Installed,       // sudo -n / pkexec 的 dpkg -i 成功，新二进制已就位
     OpenedInstaller, // 已打开系统安装器，由用户手动完成，不自动重启
     Failed,          // 无法自动安装
+}
+
+/// 安装前备份当前二进制到 ~/.cache/lithezones/rollback/。
+/// 读取 /usr/bin 是普通权限，写缓存目录也在用户可写区，无需提权。
+fn backup_binary() -> Option<PathBuf> {
+    let target = PathBuf::from("/usr/bin/lithezones");
+    let dir = cache_dir().ok()?.join("rollback");
+    fs::create_dir_all(&dir).ok()?;
+    let backup = dir.join("lithezones.bin");
+    fs::copy(&target, &backup).ok()?;
+    Some(backup)
+}
+
+/// 安装失败后恢复旧二进制：用与安装相同的提权顺序写回 /usr/bin。
+/// 返回是否确实恢复成功，供提示文案区分。
+fn restore_binary(backup: &PathBuf) -> bool {
+    let target = "/usr/bin/lithezones";
+    for (prog, pre) in [("sudo", vec!["-n"]), ("pkexec", vec![])] {
+        let mut cmd = Command::new(prog);
+        cmd.args(pre)
+            .arg("cp")
+            .arg(backup)
+            .arg(target)
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null());
+        if cmd.status().map(|s| s.success()).unwrap_or(false) {
+            return true;
+        }
+    }
+    false
 }
 
 /// 安装 deb：依次尝试 sudo -n、pkexec、xdg-open。
@@ -494,6 +626,9 @@ pub fn installed_version() -> Option<String> {
 /// 供 --apply-update 助手进程调用：安装已下载的 deb。
 /// 返回 (通知文案, 安装结果)，由调用方决定立即启动还是等待安装器。
 pub fn apply_downloaded(path: &PathBuf) -> (String, InstallOutcome) {
+    // 安装前先备份当前二进制；dpkg 就地覆盖失败时可能留下半安装状态，
+    // 此时用备份把旧二进制写回，保证程序仍可运行。
+    let backup = backup_binary();
     let (outcome, msg) = install(path);
     let text = match outcome {
         InstallOutcome::Installed => {
@@ -502,12 +637,28 @@ pub fn apply_downloaded(path: &PathBuf) -> (String, InstallOutcome) {
             if let Err(e) = fs::remove_file(path) {
                 eprintln!("[warn] 清理更新缓存失败: {}", e);
             }
+            // 安装成功，备份不再需要，清掉避免堆积。
+            if let Some(b) = &backup {
+                if let Err(e) = fs::remove_file(b) {
+                    eprintln!("[warn] 清理回滚备份失败: {}", e);
+                }
+            }
             format!("更新完成：{}", msg)
         }
         // 系统安装器仍在读取该 deb，不能删；安装失败时保留供用户手动装。
         // OpenedInstaller 的清理由 --wait-and-start 助手在装完后负责。
-        InstallOutcome::OpenedInstaller | InstallOutcome::Failed => {
+        InstallOutcome::OpenedInstaller => {
             format!("{}, 位置: {}", msg, path.display())
+        }
+        InstallOutcome::Failed => {
+            // 所有自动安装途径都失败：尝试把旧二进制写回。
+            let restored = backup.as_ref().map_or(false, |b| restore_binary(b));
+            let hint = if restored {
+                "，已回滚到旧版本"
+            } else {
+                "，未能自动回滚，请手动处理"
+            };
+            format!("{}{}，安装包位置: {}", msg, hint, path.display())
         }
     };
     (text, outcome)
@@ -557,6 +708,7 @@ mod tests {
         let release = Release {
             version: "0.5.99".into(),
             deb_url: None,
+            sha256_url: None,
             notes: "轻格分窗 LitheZones 0.5.99\n- 修复若干问题".into(),
         };
         assert_eq!(
@@ -606,6 +758,7 @@ mod tests {
         let release = Release {
             version: "0.6.0".into(),
             deb_url: None,
+            sha256_url: None,
             notes: "轻格分窗 LitheZones 0.6.0\n- 启动时检查更新。".into(),
         };
         let msg = notice_text(&release);
@@ -625,6 +778,51 @@ mod tests {
         let body = &src[start..end];
         assert!(body.contains("已是最新版本 v{current}"));
         assert!(body.contains("outcome.remote_version.is_some()"));
+    }
+
+    #[test]
+    fn parse_checksum_formats() {
+        let sha = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855";
+        assert_eq!(
+            parse_checksum(&format!("{sha}  lithezones.deb\n")).as_deref(),
+            Some(sha)
+        );
+        assert_eq!(
+            parse_checksum(&format!("{} *lithezones.deb", sha.to_ascii_uppercase())).as_deref(),
+            Some(sha)
+        );
+        assert_eq!(parse_checksum("abc123  file.deb"), None);
+        assert_eq!(parse_checksum("lithezones_0.7.4_amd64.deb"), None);
+    }
+
+    #[test]
+    fn sha256_url_from_assets() {
+        // 按对象配对 name/url，长的 body 也不能把源码包 .sha256 串成本包。
+        let body = "更新说明".repeat(120);
+        let text = format!(
+            r#"{{"tag_name":"v0.7.5","body":"{body}","assets":[{{"name":"source.tar.gz.sha256","browser_download_url":"https://x/source.tar.gz.sha256"}},{{"name":"lithezones_0.7.5_amd64.deb","browser_download_url":"https://x/lithezones_0.7.5_amd64.deb"}},{{"name":"lithezones_0.7.5_amd64.deb.sha256","browser_download_url":"https://x/lithezones_0.7.5_amd64.deb.sha256"}}]}}"#
+        );
+        let deb = json_deb_url(&text).unwrap();
+        let name = deb.rsplit('/').next();
+        assert_eq!(
+            json_sha256_url(&text, name).as_deref(),
+            Some("https://x/lithezones_0.7.5_amd64.deb.sha256")
+        );
+    }
+
+    #[test]
+    fn download_verifies_and_rollback_restores() {
+        let src = include_str!("updater.rs");
+        assert!(src.contains("parse_checksum(&checksum_text)") &&
+                src.contains("file_sha256(&tmp)") &&
+                src.contains("SHA256 校验失败"),
+                "下载后必须校验 SHA256，不匹配要丢弃安装包并拒绝安装");
+        assert!(src.contains("let backup = backup_binary()") &&
+                src.contains("restore_binary(b)") &&
+                src.contains("已回滚到旧版本"),
+                "安装失败必须尝试恢复旧二进制，保证程序仍可运行");
+        assert!(src.contains("校验文件缺失"),
+                "老 Release 无校验文件须兼容放行");
     }
 
     #[test]

@@ -1,3 +1,11 @@
+lithezones (0.7.05) unstable; urgency=high
+
+  * 更新器安全加固：下载后校验 .deb.sha256 摘要（不匹配即丢弃安装包），
+    安装前备份当前二进制，失败自动回滚，与轻格壁纸更新机制保持一致。
+  * 打包脚本改用 dpkg-deb，与轻格壁纸统一；旧 build_deb.py 入口保留为转发。
+
+ -- 李军 <bodi@localhost>  Mon, 21 Dec 2026 02:00:00 +0800
+
 lithezones (0.7.04) unstable; urgency=high
 
   * 左侧导航新增「关于软件」页：软件信息、版权作者、项目主页与源码仓库链接、
