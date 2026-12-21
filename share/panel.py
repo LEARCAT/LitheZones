@@ -3715,7 +3715,7 @@ def build_theme_page(self, page):
 # ---------- 页面六：关于软件 ----------
 ABOUT_LOGO_PX = 40  # 关于页品牌图标边长，构建与换主题重绘共用
 ABOUT_LINKS = [
-    ("项目主页", "https://lithesoft.funirst.com"),
+    ("项目主页", "https://www.lithesoft.com/"),
     ("Gitee 源码", "https://gitee.com/learcat/lithezones"),
     ("GitHub 源码", "https://github.com/LEARCAT/LitheZones"),
 ]
