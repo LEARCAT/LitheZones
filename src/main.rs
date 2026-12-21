@@ -37,7 +37,7 @@ const RS: char = '\u{1e}';
 
 /// 对外展示版本。Cargo 的 semver 不允许 patch 段前导零，crate 内部为
 /// 0.6.0；deb / 面板 / CLI / tag 对外统一使用 0.6.00。
-const APP_VERSION: &str = "0.7.04";
+const APP_VERSION: &str = "0.7.05";
 
 /// 打开面板前的 Python 环境探测脚本。用 concat! 而非反斜杠续行——后者会吃掉
 /// 行首空白，让 `try:` / `except:` 下的语句失去缩进，抛 IndentationError 退出 1，
@@ -2196,6 +2196,28 @@ async fn main() -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// APP_VERSION 必须与 Cargo.toml 版本数值一致。曾经升到 0.7.05 时只改了
+    /// Cargo.toml/control 漏改这里，二进制自报 0.7.04 < 远端 0.7.05，更新器
+    /// 每次启动都判定"有新版本"，反复提示更新（2026-12-21 踩坑）。
+    /// Cargo.toml 是 0.7.5、APP_VERSION 是 0.7.05（deb 补零惯例），按三段数值比。
+    #[test]
+    fn app_version_matches_cargo() {
+        let cargo = include_str!("../Cargo.toml");
+        let cargo_ver = env!("CARGO_PKG_VERSION");
+        assert!(cargo.contains(&format!("version = \"{}\"", cargo_ver)));
+        let nums = |s: &str| -> Vec<u64> {
+            s.trim().trim_start_matches('v')
+                .split('.')
+                .map(|p| p.parse::<u64>().unwrap_or(0))
+                .collect()
+        };
+        assert_eq!(
+            nums(APP_VERSION),
+            nums(cargo_ver),
+            "APP_VERSION({APP_VERSION}) 与 Cargo.toml({cargo_ver}) 版本必须一致，否则更新器反复提示"
+        );
+    }
 
     /// 探测脚本若丢缩进会抛 IndentationError 退出 1，被误报成「缺少 python3」。
     /// 直接执行一次，断言不会走到脚本自身的语法错误分支。
