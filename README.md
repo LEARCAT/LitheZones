@@ -26,17 +26,17 @@
 
 ![整理前杂乱桌面窗口](screenshots/messy-desktop.jpg)
 
-**上3下3 排版**（在面板选择「上3下3」布局，按点击顺序勾选 6 个窗口）：
+**竖向三分屏 排版**（在面板选择「竖向三分屏」布局，按点击顺序勾选 3 个窗口）：
 
-![上3下3排版](screenshots/top3-bottom3-panel.jpg)
+![竖向三分屏排版](screenshots/vertical-3-panel.jpg)
 
-**上3下3 效果**（一键排列为三列两行）：
+**竖向三分屏 效果**（一键排列为三列竖排）：
 
-![上3下3效果](screenshots/top3-bottom3-result.jpg)
+![竖向三分屏效果](screenshots/vertical-3-result.jpg)
 
-**左2右1 效果**（左侧上下两格、右侧一格）：
+**左1右2 效果**（左侧一格、右侧上下两格）：
 
-![左2右1效果](screenshots/left2-right1-result.jpg)
+![左1右2效果](screenshots/left1-right2-result.jpg)
 
 **窗口居中**（当前焦点窗口居中浮动）：
 
