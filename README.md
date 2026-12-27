@@ -34,10 +34,6 @@
 
 ![上3下3效果](screenshots/top3-bottom3-result.jpg)
 
-**左2右1 排版**（在面板选择「左2右1」布局并勾选 3 个窗口）：
-
-![左2右1排版](screenshots/left2-right1-panel.jpg)
-
 **左2右1 效果**（左侧上下两格、右侧一格）：
 
 ![左2右1效果](screenshots/left2-right1-result.jpg)
