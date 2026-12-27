@@ -22,29 +22,29 @@
 
 ## 界面预览
 
-**窗口排列**（十一种预设布局与自由排列、窗口缩略图/列表、按点击顺序分格）：
+**整理前**（桌面窗口杂乱堆叠）：
 
-![窗口排列](screenshots/window-arrange.jpg)
+![整理前杂乱桌面窗口](screenshots/messy-desktop.jpg)
 
-**布局管理**（保存、加载、重命名布局快照）：
+**上3下3 排版**（在面板选择「上3下3」布局，按点击顺序勾选 6 个窗口）：
 
-![布局管理](screenshots/layout-manage.jpg)
+![上3下3排版](screenshots/top3-bottom3-panel.jpg)
 
-**自动布局**（按标题/类名/进程名设规则、优先级拖动、区域画布点选）：
+**上3下3 效果**（一键排列为三列两行）：
 
-![自动布局](screenshots/auto-layout.jpg)
+![上3下3效果](screenshots/top3-bottom3-result.jpg)
 
-**功能设置**（快捷键 Alt+1/2/3/4 改键与恢复默认、自动弹出面板开关）：
+**左2右1 排版**（在面板选择「左2右1」布局并勾选 3 个窗口）：
 
-![功能设置](screenshots/function-settings.jpg)
+![左2右1排版](screenshots/left2-right1-panel.jpg)
 
-**主题颜色**（12 种强调色即时生效）：
+**左2右1 效果**（左侧上下两格、右侧一格）：
 
-![主题颜色](screenshots/theme-colors.jpg)
+![左2右1效果](screenshots/left2-right1-result.jpg)
 
-**关于软件**（版本信息、项目主页与源码仓库链接、许可与声明）：
+**窗口居中**（当前焦点窗口居中浮动）：
 
-![关于软件](screenshots/about-software.jpg)
+![窗口居中](screenshots/center-window.jpg)
 
 ## 安装
 
